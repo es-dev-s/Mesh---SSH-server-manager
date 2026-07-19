@@ -1,0 +1,165 @@
+LINE: 669
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\deploy.rs
+
+=== OLD ===
+const BUILD_RUN_BLOCK: &str = r#"
+if [ -n "$BUILD_CMD" ]; then printf '%s' "$BUILD_CMD" > "$DIR/.mesh-build"; fi
+if [ -n "$START_CMD" ]; then printf '%s' "$START_CMD" > "$DIR/.mesh-start"; fi
+if [ -n "$INSTALL_CMD" ]; then printf '%s' "$INSTALL_CMD" > "$DIR/.mesh-install"; fi
+if [ -f "$DIR/.mesh-env" ]; then
+  cp "$DIR/.mesh-env" "$DIR/.env"
+  echo "MESH_STEP|Env|ok|Environment configured"
+elif [ -f "$DIR/.env" ]; then
+  echo "MESH_STEP|Env|ok|Using existing .env"
+elif [ -f "$DIR/.env.example" ]; then
+  echo "MESH_STEP|Env|fail|Add environment variables in Deploy before deploying"
+  exit 26
+else
+  echo "MESH_STEP|Env|ok|No environment file required"
+fi
+if [ "${RUN_INSTALL:-0}" = "1" ] && [ -n "$INSTALL_CMD" ]; then
+  if ! eval "$INSTALL_CMD"; then
+    echo "MESH_STEP|Install|fail|Install command failed"
+    exit 19
+  fi
+  echo "MESH_STEP|Install|ok|Install finished"
+else
+  echo "MESH_STEP|Install|ok|Skipped (install disabled)"
+fi
+if [ "${RUN_BUILD:-1}" = "1" ] && [ -n "$BUILD_CMD" ]; then
+  if ! eval "$BUILD_CMD"; then
+    echo "MESH_STEP|Build|fail|Build command failed"
+    exit 20
+  fi
+  echo "MESH_STEP|Build|ok|Build finished"
+else
+  echo "MESH_STEP|Build|ok|Skipped (no build command)"
+fi
+pm2 delete "$PM2" >/dev/null 2>&1 || true
+START_CMD="$(printf '%s' "$START_CMD" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+if [ -z "$START_CMD" ]; then
+  echo "MESH_STEP|PM2|fail|Start command is empty"
+  exit 23
+fi
+mesh_start_pm2() {
+  cd "$DIR" || return 1
+  case "$START_CMD" in
+    ./*)
+      BIN="${START_CMD#./}"
+      chmod +x "$DIR/$BIN" 2>/dev/null || true
+      pm2 start "$DIR/$BIN" --name "$PM2" --cwd "$DIR" --interpreter none
+      ;;
+    npm\ run\ *)
+      pm2 start npm --name "$PM2" --cwd "$DIR" -- run ${START_CMD#npm run }
+      ;;
+    npm\ start)
+      pm2 start npm --name "$PM2" --cwd "$DIR" -- start
+      ;;
+    node\ *)
+      pm2 start ${START_CMD#node } --name "$PM2" --cwd "$DIR"
+      ;;
+    *)
+      pm2 start bash --name "$PM2" -- -lc "cd \"$DIR\" && exec $START_CMD"
+      ;;
+  esac
+}
+if ! mesh_start_pm2; then
+  echo "MESH_STEP|PM2|fail|PM2 failed to start process"
+  exit 23
+fi
+pm2 save >/dev/null 2>&1 || true
+sleep 3
+PM2_STATUS="$(pm2 describe "$PM2" 2>/dev/null | sed -n 's/.*status[^│]*│ \([^│]*\).*/\1/p' | head -1 | tr -d ' ')"
+if [ "$PM2_STATUS" != "online" ]; then
+  ERR_TAIL="$(tail -5 "$HOME/.pm2/logs/${PM2}-error.log" 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g')"
+  if [ -z "$ERR_TAIL" ]; then
+    ERR_TAIL="$(tail -5 "$HOME/.pm2/logs/${PM2}-out.log" 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g')"
+  fi
+  echo "MESH_STEP|PM2|fail|${ERR_TAIL:-Process is $PM2_STATUS — check start command and .env}"
+  exit 24
+fi
+echo "MESH_STEP|PM2|ok|Process started (status: online)"
+"#;
+
+=== NEW ===
+const BUILD_RUN_BLOCK: &str = r#"
+WORK_DIR="${WORK_DIR:-$DIR}"
+if [ -n "$BUILD_CMD" ]; then printf '%s' "$BUILD_CMD" > "$DIR/.mesh-build"; fi
+if [ -n "$START_CMD" ]; then printf '%s' "$START_CMD" > "$DIR/.mesh-start"; fi
+if [ -n "$INSTALL_CMD" ]; then printf '%s' "$INSTALL_CMD" > "$DIR/.mesh-install"; fi
+if [ -f "$DIR/.mesh-env" ]; then
+  cp "$DIR/.mesh-env" "$WORK_DIR/.env"
+  echo "MESH_STEP|Env|ok|Environment configured"
+elif [ -f "$WORK_DIR/.env" ]; then
+  echo "MESH_STEP|Env|ok|Using existing .env"
+elif [ -f "$WORK_DIR/.env.example" ]; then
+  echo "MESH_STEP|Env|fail|Add environment variables in Deploy before deploying"
+  exit 26
+else
+  echo "MESH_STEP|Env|ok|No environment file required"
+fi
+if [ "${RUN_INSTALL:-0}" = "1" ] && [ -n "$INSTALL_CMD" ]; then
+  if ! eval "$INSTALL_CMD"; then
+    echo "MESH_STEP|Install|fail|Install command failed"
+    exit 19
+  fi
+  echo "MESH_STEP|Install|ok|Install finished"
+else
+  echo "MESH_STEP|Install|ok|Skipped (install disabled)"
+fi
+if [ "${RUN_BUILD:-1}" = "1" ] && [ -n "$BUILD_CMD" ]; then
+  if ! eval "$BUILD_CMD"; then
+    echo "MESH_STEP|Build|fail|Build command failed"
+    exit 20
+  fi
+  echo "MESH_STEP|Build|ok|Build finished"
+else
+  echo "MESH_STEP|Build|ok|Skipped (no build command)"
+fi
+pm2 delete "$PM2" >/dev/null 2>&1 || true
+START_CMD="$(printf '%s' "$START_CMD" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+if [ -z "$START_CMD" ]; then
+  echo "MESH_STEP|PM2|fail|Start command is empty"
+  exit 23
+fi
+mesh_start_pm2() {
+  cd "$WORK_DIR" || return 1
+  case "$START_CMD" in
+    ./*)
+      BIN="${START_CMD#./}"
+      chmod +x "$WORK_DIR/$BIN" 2>/dev/null || true
+      pm2 start "$WORK_DIR/$BIN" --name "$PM2" --cwd "$WORK_DIR" --interpreter none
+      ;;
+    npm\ run\ *)
+      pm2 start npm --name "$PM2" --cwd "$WORK_DIR" -- run ${START_CMD#npm run }
+      ;;
+    npm\ start)
+      pm2 start npm --name "$PM2" --cwd "$WORK_DIR" -- start
+      ;;
+    node\ *)
+      pm2 start ${START_CMD#node } --name "$PM2" --cwd "$WORK_DIR"
+      ;;
+    *)
+      pm2 start bash --name "$PM2" -- -lc "cd \"$WORK_DIR\" && exec $START_CMD"
+      ;;
+  esac
+}
+if ! mesh_start_pm2; then
+  echo "MESH_STEP|PM2|fail|PM2 failed to start process"
+  exit 23
+fi
+pm2 save >/dev/null 2>&1 || true
+sleep 3
+PM2_STATUS="$(pm2 describe "$PM2" 2>/dev/null | sed -n 's/.*status[^│]*│ \([^│]*\).*/\1/p' | head -1 | tr -d ' ')"
+if [ "$PM2_STATUS" != "online" ]; then
+  ERR_TAIL="$(tail -5 "$HOME/.pm2/logs/${PM2}-error.log" 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g')"
+  if [ -z "$ERR_TAIL" ]; then
+    ERR_TAIL="$(tail -5 "$HOME/.pm2/logs/${PM2}-out.log" 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g')"
+  fi
+  echo "MESH_STEP|PM2|fail|${ERR_TAIL:-Process is $PM2_STATUS — check start command and .env}"
+  exit 24
+fi
+echo "MESH_STEP|PM2|ok|Process started (status: online)"
+"#;
+

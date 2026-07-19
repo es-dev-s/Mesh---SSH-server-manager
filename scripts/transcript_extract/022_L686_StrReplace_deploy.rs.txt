@@ -1,0 +1,17 @@
+LINE: 686
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\deploy.rs
+
+=== OLD ===
+            let env_block = env_content.map(|env| {
+                format!(
+                    "{}\n{}",
+                    b64_write(r#""$DIR/.mesh-env""#, env),
+                )
+            }).unwrap_or_default();
+
+=== NEW ===
+            let env_block = env_content
+                .map(|env| b64_write(r#""$DIR/.mesh-env""#, env))
+                .unwrap_or_default();
+

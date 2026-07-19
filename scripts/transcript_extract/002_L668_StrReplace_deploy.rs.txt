@@ -1,0 +1,32 @@
+LINE: 668
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\deploy.rs
+
+=== OLD ===
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentEntry {
+    pub app_name: String,
+    pub repo_url: Option<String>,
+    pub deploy_dir: String,
+    pub pm2_name: String,
+    pub pm2_status: Option<String>,
+    pub port: Option<u16>,
+    pub local_url: Option<String>,
+}
+
+=== NEW ===
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentEntry {
+    pub app_name: String,
+    pub repo_url: Option<String>,
+    pub deploy_dir: String,
+    pub pm2_name: String,
+    pub pm2_status: Option<String>,
+    pub port: Option<u16>,
+    pub local_url: Option<String>,
+    pub source_type: String,
+    pub source_path: Option<String>,
+}
+

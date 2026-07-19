@@ -12,7 +12,7 @@ import {
 import { useMemo, useState } from "react";
 import { CreateProxyPanel } from "./CreateProxyPanel";
 import { executableApplyCommands } from "./proxy-domain";
-import { ConnectionStatusBadge } from "../dashboard/ConnectionStatusBadge";
+import { PageHeader } from "../../components/ui/PageHeader";
 import { useSshStore } from "../../hooks/useSshMonitor";
 import { useNavigationStore } from "../../stores/useNavigationStore";
 import { useServerTabsStore } from "../../stores/useServerTabsStore";
@@ -191,43 +191,43 @@ export function ProxyPage() {
   }
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto px-6 py-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-[20px] font-semibold tracking-tight text-[#f8f9fa]">
-          {meta.title}
-        </h2>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void handleReloadNginx()}
-            disabled={reloadingNginx || !isConnected}
-            className="inline-flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 text-[12px] font-semibold text-neutral-200 transition hover:bg-white/[0.08] disabled:opacity-50"
-            title="sudo nginx -t && sudo systemctl reload nginx"
-          >
-            {reloadingNginx ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <RotateCw className="h-4 w-4" />
-            )}
-            Reload nginx
-          </button>
-          <button
-            type="button"
-            onClick={() => void refresh()}
-            disabled={loading || !isConnected}
-            className="inline-flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 text-[12px] font-semibold text-neutral-200 transition hover:bg-white/[0.08] disabled:opacity-50"
-          >
-            {loading ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <RefreshCw className="h-4 w-4" />
-            )}
-            Refresh
-          </button>
-          <ConnectionStatusBadge state={snapshot.state} />
-        </div>
-      </div>
+    <div className="flex h-full flex-col overflow-y-auto px-6 py-6">
+      <PageHeader
+        title={meta.title}
+        subtitle="Map subdomains to deployed apps with nginx"
+        connectionState={snapshot.state}
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => void handleReloadNginx()}
+              disabled={reloadingNginx || !isConnected}
+              className="inline-flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3.5 py-2 text-[12px] font-semibold text-neutral-200 transition hover:bg-white/[0.08] disabled:opacity-40"
+              title="sudo nginx -t && sudo systemctl reload nginx"
+            >
+              {reloadingNginx ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <RotateCw className="h-4 w-4" />
+              )}
+              Reload nginx
+            </button>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              disabled={loading || !isConnected}
+              className="inline-flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3.5 py-2 text-[12px] font-semibold text-neutral-200 transition hover:bg-white/[0.08] disabled:opacity-40"
+            >
+              {loading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <RefreshCw className="h-4 w-4" />
+              )}
+              Refresh
+            </button>
+          </>
+        }
+      />
 
       {reloadError && (
         <div className="mt-4 rounded-xl border border-red-500/20 bg-red-500/[0.08] px-4 py-3 text-[13px] text-red-200">
@@ -304,6 +304,8 @@ export function ProxyPage() {
         <div className="mt-5 space-y-5">
           <CreateProxyPanel
             dnsIp={overview.dnsIp}
+            baseDomain={overview.baseDomain}
+            serverHost={overview.serverHost}
             passwordlessSudo={overview.passwordlessSudo}
             portOptions={portOptions}
             unproxiedApps={overview.unproxiedApps}

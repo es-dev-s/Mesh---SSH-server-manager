@@ -7,9 +7,9 @@ import type { SshSnapshot } from "../types/ssh";
 
 const initialSnapshot: SshSnapshot = {
   state: "connecting",
-  name: "es",
-  user: "es",
-  host: "10.80.80.221",
+  name: "Mesh",
+  user: "",
+  host: "",
   port: 22,
   lastConnectedAt: null,
   lastUpdatedAt: null,

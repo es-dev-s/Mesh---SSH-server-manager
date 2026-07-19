@@ -1,0 +1,44 @@
+LINE: 669
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\deploy.rs
+
+=== OLD ===
+enum DeployMode<'a> {
+    Fresh {
+        repo_url: &'a str,
+        build_command: Option<&'a str>,
+        start_command: &'a str,
+        env_content: Option<&'a str>,
+    },
+    Pull {
+        options: Option<&'a PullDeployOptions>,
+    },
+}
+
+=== NEW ===
+enum DeployMode<'a> {
+    Fresh {
+        repo_url: &'a str,
+        build_command: Option<&'a str>,
+        start_command: &'a str,
+        env_content: Option<&'a str>,
+    },
+    Pull {
+        options: Option<&'a PullDeployOptions>,
+    },
+    Upload {
+        archive_remote_path: &'a str,
+        local_label: &'a str,
+        source_type: &'a str,
+        build_command: Option<&'a str>,
+        start_command: &'a str,
+        env_content: Option<&'a str>,
+    },
+    ServerPath {
+        server_path: &'a str,
+        build_command: Option<&'a str>,
+        start_command: &'a str,
+        env_content: Option<&'a str>,
+    },
+}
+

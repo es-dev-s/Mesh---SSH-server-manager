@@ -1,44 +1,90 @@
-import { Box, Server } from "lucide-react";
 import {
   formatBytes,
   formatPercent,
   formatPm2Uptime,
 } from "../../hooks/useSshMonitor";
-import type { Pm2Summary } from "../../types/ssh";
+import { DashboardCard } from "../../components/ui/DashboardCard";
+import type { Pm2Process, Pm2Summary } from "../../types/ssh";
 
 const statusStyles: Record<string, string> = {
-  online: "bg-emerald-500/[0.1] text-emerald-300 ring-emerald-500/20",
-  stopped: "bg-white/[0.04] text-neutral-400 ring-white/[0.06]",
-  launching: "bg-sky-500/[0.1] text-sky-300 ring-sky-500/20",
-  errored: "bg-red-500/[0.1] text-red-300 ring-red-500/20",
-  stopping: "bg-amber-500/[0.1] text-amber-300 ring-amber-500/20",
+  online: "text-emerald-300",
+  stopped: "text-neutral-400",
+  launching: "text-sky-300",
+  errored: "text-red-300",
+  stopping: "text-amber-300",
 };
 
-function statusClass(status: string): string {
-  return statusStyles[status] ?? "bg-white/[0.04] text-neutral-400 ring-white/[0.06]";
+function StatusDot({ status }: { status: string }) {
+  const online = status === "online";
+  return (
+    <span
+      className={[
+        "inline-block h-1.5 w-1.5 rounded-full",
+        online ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.5)]" : "bg-neutral-500",
+      ].join(" ")}
+    />
+  );
+}
+
+function ProcessRow({ process }: { process: Pm2Process }) {
+  return (
+    <tr className="border-b border-white/[0.04] last:border-0 transition-colors hover:bg-white/[0.02]">
+      <td className="py-3.5 pr-4 align-top">
+        <div className="flex items-center gap-2">
+          <StatusDot status={process.status} />
+          <div className="min-w-0">
+            <p className="truncate text-[13px] font-semibold text-[#f8f9fa]">{process.name}</p>
+            <p className="mt-0.5 font-mono text-[10px] text-neutral-500">ID {process.id}</p>
+          </div>
+        </div>
+      </td>
+      <td className="py-3.5 pr-4 align-top">
+        <span className={`text-[11px] font-semibold uppercase tracking-wide ${statusStyles[process.status] ?? "text-neutral-400"}`}>
+          {process.status}
+        </span>
+        <p className="mt-1 font-mono text-[10px] text-neutral-500">
+          PID {process.pid ?? "—"} · {process.execMode}
+        </p>
+      </td>
+      <td className="py-3.5 pr-4 align-top font-mono text-[12px] tabular-nums text-neutral-200">
+        {formatPercent(process.cpuPercent)}
+        <p className="mt-1 text-[10px] text-neutral-500">{process.interpreter}</p>
+      </td>
+      <td className="py-3.5 pr-4 align-top font-mono text-[12px] tabular-nums text-neutral-200">
+        {formatBytes(process.memoryBytes)}
+      </td>
+      <td className="py-3.5 pr-4 align-top text-[12px] text-neutral-300">
+        {formatPm2Uptime(process.uptimeMs)}
+        <p className="mt-1 font-mono text-[10px] text-neutral-500">{process.restarts} restarts</p>
+      </td>
+      <td className="py-3.5 align-top">
+        <p className="truncate font-mono text-[10px] text-neutral-400" title={process.scriptPath}>
+          {process.scriptPath}
+        </p>
+        <p className="mt-1 truncate text-[10px] text-neutral-500" title={process.cwd}>
+          {process.cwd}
+        </p>
+        {(process.version || process.args) && (
+          <p className="mt-1 truncate text-[10px] text-neutral-600">
+            {process.version ? `v${process.version}` : ""}
+            {process.version && process.args ? " · " : ""}
+            {process.args || ""}
+          </p>
+        )}
+      </td>
+    </tr>
+  );
 }
 
 export function Pm2Panel({ pm2 }: { pm2: Pm2Summary }) {
   if (!pm2.installed) {
     return (
-      <div className="rounded-2xl bg-[#1c1c1e]/60 shadow-[0_4px_24px_rgba(0,0,0,0.15)] border border-white/[0.06] backdrop-blur-md">
-        <div className="flex items-center gap-4 px-5 py-5">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/[0.04] ring-1 ring-white/10">
-            <Box className="h-5 w-5 text-neutral-400" strokeWidth={2} />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[10px] font-semibold tracking-wide text-neutral-500 uppercase">
-              PM2 Process Manager
-            </p>
-            <p className="mt-1 text-[15px] font-semibold text-[#f8f9fa]">
-              Not installed
-            </p>
-            <p className="mt-0.5 text-[12px] text-neutral-400">
-              PM2 was not found on this server PATH
-            </p>
-          </div>
+      <DashboardCard title="PM2 Process Manager" subtitle="Node.js process manager on this server">
+        <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.02] px-5 py-10 text-center">
+          <p className="text-[14px] font-semibold text-[#f8f9fa]">PM2 not installed</p>
+          <p className="mt-1 text-[12px] text-neutral-500">PM2 was not found on this server PATH</p>
         </div>
-      </div>
+      </DashboardCard>
     );
   }
 
@@ -49,110 +95,49 @@ export function Pm2Panel({ pm2 }: { pm2: Pm2Summary }) {
   });
 
   return (
-    <div className="overflow-hidden rounded-2xl bg-[#1c1c1e]/60 shadow-[0_4px_24px_rgba(0,0,0,0.15)] border border-white/[0.06] backdrop-blur-md">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/[0.08] ring-1 ring-white/10">
-            <Server className="h-5 w-5 text-white" strokeWidth={2} />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[10px] font-semibold tracking-wide text-neutral-500 uppercase">
-              PM2 Process Manager
-            </p>
-            <p className="mt-1 truncate text-[14px] font-semibold text-[#f8f9fa]">
-              Installed
-              {pm2.version && (
-                <span className="ml-1.5 text-[12px] font-medium text-neutral-400">
-                  v{pm2.version}
-                </span>
-              )}
-            </p>
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="rounded-full bg-emerald-500/[0.1] px-2.5 py-1 text-[10px] font-semibold text-emerald-300 ring-1 ring-emerald-500/20">
+    <DashboardCard
+      title="PM2 Process Manager"
+      subtitle="All registered applications and runtime health"
+      action={
+        <div className="flex items-center gap-2">
+          <span className="rounded-full bg-emerald-500/10 px-2.5 py-1 text-[10px] font-semibold text-emerald-300">
             {pm2.runningCount} running
           </span>
-          <span className="rounded-full bg-white/[0.04] px-2.5 py-1 text-[10px] font-semibold text-neutral-400 ring-1 ring-white/[0.06]">
+          <span className="rounded-full bg-white/[0.04] px-2.5 py-1 text-[10px] font-semibold text-neutral-400">
             {pm2.totalCount} total
           </span>
+          {pm2.version ? (
+            <span className="text-[10px] font-medium text-neutral-500">v{pm2.version}</span>
+          ) : null}
         </div>
-      </div>
-
-      {/* Body Table */}
-      <div className="px-5 py-4">
-        {sorted.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.02] px-4 py-8 text-center">
-            <p className="text-[13px] font-semibold text-[#f8f9fa]">
-              No PM2 processes
-            </p>
-            <p className="mt-1 text-[12px] text-neutral-400">
-              PM2 is installed but no apps are registered yet
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-white/[0.04] text-[9px] font-semibold tracking-wider text-neutral-500 uppercase">
-                  <th className="pb-2.5">App</th>
-                  <th className="pb-2.5">Status</th>
-                  <th className="pb-2.5">CPU</th>
-                  <th className="pb-2.5">Memory</th>
-                  <th className="pb-2.5">Uptime</th>
-                  <th className="pb-2.5 text-right">Restarts</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/[0.02] text-[12px]">
-                {sorted.map((process) => (
-                  <tr
-                    key={`${process.id}-${process.name}`}
-                    className="group hover:bg-white/[0.01] transition-colors duration-150"
-                  >
-                    <td className="py-3 pr-2">
-                      <div className="min-w-0">
-                        <p className="font-semibold text-white truncate" title={process.name}>
-                          {process.name}
-                        </p>
-                        <p className="text-[10px] text-neutral-500 mt-0.5 truncate font-mono" title={process.scriptPath}>
-                          ID {process.id} · {process.interpreter}
-                        </p>
-                      </div>
-                    </td>
-                    <td className="py-3 pr-2">
-                      <span
-                        className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[9px] font-semibold tracking-wide uppercase ring-1 ${statusClass(process.status)}`}
-                      >
-                        <span
-                          className={`h-1 w-1 rounded-full ${
-                            process.status === "online"
-                              ? "bg-emerald-400 animate-pulse"
-                              : "bg-neutral-500"
-                          }`}
-                        />
-                        {process.status}
-                      </span>
-                    </td>
-                    <td className="py-3 pr-2 font-mono text-neutral-200 tabular-nums">
-                      {formatPercent(process.cpuPercent)}
-                    </td>
-                    <td className="py-3 pr-2 font-mono text-neutral-200 tabular-nums">
-                      {formatBytes(process.memoryBytes)}
-                    </td>
-                    <td className="py-3 pr-2 text-neutral-400 text-[11px]">
-                      {formatPm2Uptime(process.uptimeMs)}
-                    </td>
-                    <td className="py-3 font-mono text-neutral-400 text-right tabular-nums">
-                      {process.restarts}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-    </div>
+      }
+    >
+      {sorted.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.02] px-5 py-10 text-center">
+          <p className="text-[14px] font-semibold text-[#f8f9fa]">No PM2 processes</p>
+          <p className="mt-1 text-[12px] text-neutral-500">Deploy an app to register it with PM2</p>
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[920px] text-left">
+            <thead>
+              <tr className="border-b border-white/[0.06] text-[10px] font-semibold uppercase tracking-[0.08em] text-neutral-500">
+                <th className="pb-3 pr-4">Application</th>
+                <th className="pb-3 pr-4">Status</th>
+                <th className="pb-3 pr-4">CPU</th>
+                <th className="pb-3 pr-4">Memory</th>
+                <th className="pb-3 pr-4">Uptime</th>
+                <th className="pb-3">Runtime</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.map((process) => (
+                <ProcessRow key={`${process.id}-${process.name}`} process={process} />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </DashboardCard>
   );
 }

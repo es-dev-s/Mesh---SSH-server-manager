@@ -1,6 +1,16 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
+include!(concat!(env!("OUT_DIR"), "/baked_env.rs"));
+
+/// Prepare runtime env for release installs: seed user config, load dotenv files, apply build-time defaults.
+pub fn prepare_runtime_env() {
+    load_dotenv_files();
+    apply_baked_env();
+    ensure_user_env_file();
+    load_dotenv_files();
+}
+
 /// Load `.env` from every sensible location (dev tree, exe directory, user config).
 pub fn load_dotenv_files() {
     let _ = dotenvy::dotenv();
@@ -10,6 +20,29 @@ pub fn load_dotenv_files() {
             let _ = dotenvy::from_path(&path);
         }
     }
+}
+
+fn ensure_user_env_file() {
+    let Some(dir) = user_config_dir() else {
+        return;
+    };
+
+    let path = dir.join(".env");
+    if path.exists() {
+        return;
+    }
+
+    let Some(content) = baked_dotenv_content() else {
+        return;
+    };
+
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+
+    let header = "# Mesh SSH connection (auto-created on first launch)\n\
+                  # Edit these values to change your server connection.\n\n";
+    let _ = std::fs::write(&path, format!("{header}{content}\n"));
 }
 
 fn dotenv_candidates() -> Vec<PathBuf> {
@@ -43,7 +76,7 @@ fn dotenv_candidates() -> Vec<PathBuf> {
     candidates
 }
 
-fn user_config_dir() -> Option<PathBuf> {
+pub fn user_config_dir() -> Option<PathBuf> {
     if cfg!(target_os = "windows") {
         env::var("APPDATA")
             .ok()

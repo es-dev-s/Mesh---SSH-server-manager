@@ -27,4 +27,11 @@ export const STORE_KEYS = {
   explorer: "ui:explorer",
   serverTabs: "ui:server-tabs",
   deployForm: "ui:deploy-form",
+  deployCanvas: "ui:deploy-canvas",
+  workspace: "ui:workspace",
+  serverManifest: "server:manifest",
 } as const;
+
+export function workspaceStoreKey(profileScope: string): string {
+  return `${STORE_KEYS.workspace}:${profileScope}`;
+}

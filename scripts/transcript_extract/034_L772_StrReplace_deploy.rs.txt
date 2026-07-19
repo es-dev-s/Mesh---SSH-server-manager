@@ -1,0 +1,14 @@
+LINE: 772
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\deploy.rs
+
+=== OLD ===
+    enrich_with_pm2_ports(connection, server_host, &mut deployments).await?;
+
+    Ok(DeployOverview {
+
+=== NEW ===
+    enrich_with_pm2_ports(connection, server_host, &mut deployments).await?;
+
+    Ok(DeployOverview {
+

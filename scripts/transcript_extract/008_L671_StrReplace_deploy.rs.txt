@@ -1,0 +1,342 @@
+LINE: 671
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\deploy.rs
+
+=== OLD ===
+fn build_deploy_body(mode: DeployMode<'_>, slug: &str, pm2_name: &str) -> String {
+    let (clone_block, init_vars) = match &mode {
+        DeployMode::Fresh {
+            repo_url,
+            build_command,
+            start_command,
+            env_content,
+        } => {
+            let build = build_command.unwrap_or("");
+            let env_block = env_content.map(|env| {
+                format!(
+                    "{}\n{}",
+                    b64_write(r#""$DIR/.env""#, env),
+                    b64_write(r#""$DIR/.mesh-env""#, env),
+                )
+            }).unwrap_or_default();
+            let clone_block = format!(
+                r#"if [ -d "$DIR/.git" ]; then
+  git -C "$DIR" pull --ff-only
+  echo "MESH_STEP|Clone|ok|Repository updated"
+else
+  git clone "{repo_url}" "$DIR"
+  echo "MESH_STEP|Clone|ok|Repository cloned"
+fi
+{b64_repo}
+{b64_build}
+{b64_start}
+{env_block}"#,
+                repo_url = repo_url.replace('"', "\\\""),
+                b64_repo = b64_write(r#""$DIR/.mesh-repo""#, repo_url),
+                b64_build = b64_write(r#""$DIR/.mesh-build""#, build),
+                b64_start = b64_write(r#""$DIR/.mesh-start""#, start_command),
+                env_block = env_block,
+            );
+            let init_vars = format!(
+                r#"BUILD_CMD={build_b64}
+START_CMD={start_b64}"#,
+                build_b64 = b64_inline(build),
+                start_b64 = b64_inline(start_command),
+            );
+            (clone_block, init_vars)
+        }
+        DeployMode::Pull { options } => {
+            let pull_block = r#"if [ ! -d "$DIR/.git" ]; then
+  echo "MESH_STEP|Pull|fail|No git repo at $DIR — deploy first"
+  exit 21
+fi
+git -C "$DIR" pull --ff-only
+echo "MESH_STEP|Pull|ok|Repository updated"
+if [ -f "$DIR/.mesh-env" ]; then cp "$DIR/.mesh-env" "$DIR/.env"; fi
+BUILD_CMD=""
+START_CMD=""
+INSTALL_CMD=""
+if [ -f "$DIR/.mesh-install" ]; then INSTALL_CMD="$(cat "$DIR/.mesh-install")"; fi
+if [ -f "$DIR/.mesh-build" ]; then BUILD_CMD="$(cat "$DIR/.mesh-build")"; fi
+if [ -f "$DIR/.mesh-start" ]; then START_CMD="$(cat "$DIR/.mesh-start")"; fi"#
+                .to_string();
+            let init_vars = match options {
+                Some(opts) => {
+                    let install = opts.install_command.as_deref().unwrap_or("");
+                    let build = opts.build_command.as_deref().unwrap_or("");
+                    let start = opts.start_command.as_deref().unwrap_or("");
+                    let mut lines = vec![
+                        format!(
+                            "RUN_INSTALL={}",
+                            if opts.run_install { "1" } else { "0" }
+                        ),
+                        format!("RUN_BUILD={}", if opts.run_build { "1" } else { "0" }),
+                    ];
+                    if !install.is_empty() {
+                        lines.push(format!("INSTALL_CMD={}", b64_inline(install)));
+                    }
+                    if !build.is_empty() {
+                        lines.push(format!("BUILD_CMD={}", b64_inline(build)));
+                    }
+                    if !start.is_empty() {
+                        lines.push(format!("START_CMD={}", b64_inline(start)));
+                    }
+                    lines.join("\n")
+                }
+                None => "RUN_INSTALL=0\nRUN_BUILD=1".to_string(),
+            };
+            (pull_block, init_vars)
+        }
+    };
+
+    format!(
+        r#"set -e
+{PATH_EXPORT}
+ROOT={DEPLOY_ROOT}
+SLUG={slug}
+PM2={pm2}
+DIR="$ROOT/$SLUG"
+mkdir -p "$ROOT"
+echo "MESH_STEP|Prepare|ok|Deploy directory $DIR"
+{clone_block}
+cd "$DIR"
+{init_vars}
+{STACK_DETECT_BLOCK}
+{BUILD_RUN_BLOCK}
+PORT=""
+PID=$(pm2 pid "$PM2" 2>/dev/null | head -1)
+if [ -n "$PID" ] && [ "$PID" != "0" ]; then
+  PORT=$(ss -tlnp 2>/dev/null | grep "pid=$PID" | head -1 | sed -n "s/.*:\\([0-9][0-9]*\\) .*/\\1/p")
+fi
+echo "MESH_PORT|$PORT"
+echo "MESH_STEP|Done|ok|Deploy complete"
+"#,
+        PATH_EXPORT = PATH_EXPORT,
+        DEPLOY_ROOT = DEPLOY_ROOT,
+        slug = slug,
+        pm2 = pm2_name,
+        clone_block = clone_block,
+        init_vars = init_vars,
+        STACK_DETECT_BLOCK = STACK_DETECT_BLOCK,
+        BUILD_RUN_BLOCK = BUILD_RUN_BLOCK,
+    )
+}
+
+=== NEW ===
+fn build_deploy_body(mode: DeployMode<'_>, slug: &str, pm2_name: &str) -> String {
+    let (clone_block, init_vars, work_dir_override) = match &mode {
+        DeployMode::Fresh {
+            repo_url,
+            build_command,
+            start_command,
+            env_content,
+        } => {
+            let build = build_command.unwrap_or("");
+            let env_block = env_content.map(|env| {
+                format!(
+                    "{}\n{}",
+                    b64_write(r#""$DIR/.env""#, env),
+                    b64_write(r#""$DIR/.mesh-env""#, env),
+                )
+            }).unwrap_or_default();
+            let clone_block = format!(
+                r#"printf 'github' > "$DIR/.mesh-source"
+if [ -d "$DIR/.git" ]; then
+  git -C "$DIR" pull --ff-only
+  echo "MESH_STEP|Clone|ok|Repository updated"
+else
+  git clone "{repo_url}" "$DIR"
+  echo "MESH_STEP|Clone|ok|Repository cloned"
+fi
+{b64_repo}
+{b64_build}
+{b64_start}
+{env_block}"#,
+                repo_url = repo_url.replace('"', "\\\""),
+                b64_repo = b64_write(r#""$DIR/.mesh-repo""#, repo_url),
+                b64_build = b64_write(r#""$DIR/.mesh-build""#, build),
+                b64_start = b64_write(r#""$DIR/.mesh-start""#, start_command),
+                env_block = env_block,
+            );
+            let init_vars = format!(
+                r#"BUILD_CMD={build_b64}
+START_CMD={start_b64}"#,
+                build_b64 = b64_inline(build),
+                start_b64 = b64_inline(start_command),
+            );
+            (clone_block, init_vars, String::new())
+        }
+        DeployMode::Pull { options } => {
+            let pull_block = r#"if [ ! -d "$DIR/.git" ]; then
+  echo "MESH_STEP|Pull|fail|No git repo at $DIR — deploy first"
+  exit 21
+fi
+git -C "$DIR" pull --ff-only
+echo "MESH_STEP|Pull|ok|Repository updated"
+if [ -f "$DIR/.mesh-env" ]; then cp "$DIR/.mesh-env" "$DIR/.env"; fi
+BUILD_CMD=""
+START_CMD=""
+INSTALL_CMD=""
+if [ -f "$DIR/.mesh-install" ]; then INSTALL_CMD="$(cat "$DIR/.mesh-install")"; fi
+if [ -f "$DIR/.mesh-build" ]; then BUILD_CMD="$(cat "$DIR/.mesh-build")"; fi
+if [ -f "$DIR/.mesh-start" ]; then START_CMD="$(cat "$DIR/.mesh-start")"; fi"#
+                .to_string();
+            let init_vars = match options {
+                Some(opts) => {
+                    let install = opts.install_command.as_deref().unwrap_or("");
+                    let build = opts.build_command.as_deref().unwrap_or("");
+                    let start = opts.start_command.as_deref().unwrap_or("");
+                    let mut lines = vec![
+                        format!(
+                            "RUN_INSTALL={}",
+                            if opts.run_install { "1" } else { "0" }
+                        ),
+                        format!("RUN_BUILD={}", if opts.run_build { "1" } else { "0" }),
+                    ];
+                    if !install.is_empty() {
+                        lines.push(format!("INSTALL_CMD={}", b64_inline(install)));
+                    }
+                    if !build.is_empty() {
+                        lines.push(format!("BUILD_CMD={}", b64_inline(build)));
+                    }
+                    if !start.is_empty() {
+                        lines.push(format!("START_CMD={}", b64_inline(start)));
+                    }
+                    lines.join("\n")
+                }
+                None => "RUN_INSTALL=0\nRUN_BUILD=1".to_string(),
+            };
+            (pull_block, init_vars, String::new())
+        }
+        DeployMode::Upload {
+            archive_remote_path,
+            local_label,
+            source_type,
+            build_command,
+            start_command,
+            env_content,
+        } => {
+            let build = build_command.unwrap_or("");
+            let env_block = env_content.map(|env| {
+                format!(
+                    "{}\n{}",
+                    b64_write(r#""$DIR/.env""#, env),
+                    b64_write(r#""$DIR/.mesh-env""#, env),
+                )
+            }).unwrap_or_default();
+            let archive = shell_single_quote(archive_remote_path);
+            let clone_block = format!(
+                r#"ARCHIVE={archive}
+rm -rf "$DIR"
+mkdir -p "$DIR"
+if [ ! -f "$ARCHIVE" ]; then
+  echo "MESH_STEP|Upload|fail|Uploaded archive missing on server"
+  exit 27
+fi
+tar -xzf "$ARCHIVE" -C "$DIR"
+rm -f "$ARCHIVE"
+{b64_source}
+{b64_local}
+{b64_build}
+{b64_start}
+{env_block}
+echo "MESH_STEP|Upload|ok|Codebase synced to server""#,
+                archive = archive,
+                b64_source = b64_write(r#""$DIR/.mesh-source""#, source_type),
+                b64_local = b64_write(r#""$DIR/.mesh-local-path""#, local_label),
+                b64_build = b64_write(r#""$DIR/.mesh-build""#, build),
+                b64_start = b64_write(r#""$DIR/.mesh-start""#, start_command),
+                env_block = env_block,
+            );
+            let init_vars = format!(
+                r#"BUILD_CMD={build_b64}
+START_CMD={start_b64}"#,
+                build_b64 = b64_inline(build),
+                start_b64 = b64_inline(start_command),
+            );
+            (clone_block, init_vars, String::new())
+        }
+        DeployMode::ServerPath {
+            server_path,
+            build_command,
+            start_command,
+            env_content,
+        } => {
+            let build = build_command.unwrap_or("");
+            let env_block = env_content.map(|env| {
+                format!(
+                    "{}\n{}",
+                    b64_write(r#""$DIR/.mesh-env""#, env),
+                )
+            }).unwrap_or_default();
+            let path = shell_single_quote(server_path);
+            let clone_block = format!(
+                r#"SERVER_PATH={path}
+if [ ! -d "$SERVER_PATH" ]; then
+  echo "MESH_STEP|Path|fail|Server folder not found: $SERVER_PATH"
+  exit 28
+fi
+mkdir -p "$DIR"
+{b64_source}
+{b64_server}
+{b64_build}
+{b64_start}
+{env_block}
+echo "MESH_STEP|Path|ok|Using server folder $SERVER_PATH""#,
+                path = path,
+                b64_source = b64_write(r#""$DIR/.mesh-source""#, "server"),
+                b64_server = b64_write(r#""$DIR/.mesh-server-path""#, server_path),
+                b64_build = b64_write(r#""$DIR/.mesh-build""#, build),
+                b64_start = b64_write(r#""$DIR/.mesh-start""#, start_command),
+                env_block = env_block,
+            );
+            let init_vars = format!(
+                r#"BUILD_CMD={build_b64}
+START_CMD={start_b64}"#,
+                build_b64 = b64_inline(build),
+                start_b64 = b64_inline(start_command),
+            );
+            (
+                clone_block,
+                init_vars,
+                format!(r#"WORK_DIR={path}"#, path = shell_single_quote(server_path)),
+            )
+        }
+    };
+
+    format!(
+        r#"set -e
+{PATH_EXPORT}
+ROOT={DEPLOY_ROOT}
+SLUG={slug}
+PM2={pm2}
+DIR="$ROOT/$SLUG"
+WORK_DIR="$DIR"
+mkdir -p "$ROOT"
+echo "MESH_STEP|Prepare|ok|Deploy directory $DIR"
+{clone_block}
+{work_dir_override}
+cd "$WORK_DIR"
+{init_vars}
+{STACK_DETECT_BLOCK}
+{BUILD_RUN_BLOCK}
+PORT=""
+PID=$(pm2 pid "$PM2" 2>/dev/null | head -1)
+if [ -n "$PID" ] && [ "$PID" != "0" ]; then
+  PORT=$(ss -tlnp 2>/dev/null | grep "pid=$PID" | head -1 | sed -n "s/.*:\\([0-9][0-9]*\\) .*/\\1/p")
+fi
+echo "MESH_PORT|$PORT"
+echo "MESH_STEP|Done|ok|Deploy complete"
+"#,
+        PATH_EXPORT = PATH_EXPORT,
+        DEPLOY_ROOT = DEPLOY_ROOT,
+        slug = slug,
+        pm2 = pm2_name,
+        clone_block = clone_block,
+        work_dir_override = work_dir_override,
+        init_vars = init_vars,
+        STACK_DETECT_BLOCK = STACK_DETECT_BLOCK,
+        BUILD_RUN_BLOCK = BUILD_RUN_BLOCK,
+    )
+}
+

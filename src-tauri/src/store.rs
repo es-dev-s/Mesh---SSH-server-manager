@@ -18,6 +18,34 @@ impl AppStore {
                 key TEXT PRIMARY KEY NOT NULL,
                 value TEXT NOT NULL,
                 updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+            );
+            CREATE TABLE IF NOT EXISTS ssh_profiles (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                user TEXT NOT NULL,
+                host TEXT NOT NULL,
+                port INTEGER NOT NULL DEFAULT 22,
+                password TEXT,
+                key_path TEXT,
+                key_passphrase TEXT,
+                dns_ip TEXT,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+                updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+            );
+            CREATE TABLE IF NOT EXISTS auto_pull_apps (
+                profile_id TEXT NOT NULL,
+                app_name TEXT NOT NULL,
+                pm2_name TEXT NOT NULL,
+                install_command TEXT,
+                build_command TEXT,
+                start_command TEXT NOT NULL,
+                run_install INTEGER NOT NULL DEFAULT 0,
+                run_build INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_remote_sha TEXT,
+                updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+                PRIMARY KEY (profile_id, app_name)
             );",
         )
         .map_err(|error| error.to_string())?;
@@ -26,7 +54,7 @@ impl AppStore {
         })
     }
 
-    fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+    pub(crate) fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
         let conn = self.conn.lock().map_err(|_| "store lock poisoned".to_string())?;
         f(&conn)
     }

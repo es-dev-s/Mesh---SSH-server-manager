@@ -1,18 +1,21 @@
 {
   "name": "mesh",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.11",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "release": "powershell -ExecutionPolicy Bypass -File scripts/release.ps1",
+    "publish": "powershell -ExecutionPolicy Bypass -File scripts/publish_only.ps1",
     "icons": "tauri icon logo.ico"
   },
   "dependencies": {
     "@codemirror/lang-markdown": "^6.5.0",
     "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-dialog": "^2.7.1",
     "@tauri-apps/plugin-opener": "^2",
     "@uiw/react-codemirror": "^4.25.10",
     "lucide-react": "^1.18.0",

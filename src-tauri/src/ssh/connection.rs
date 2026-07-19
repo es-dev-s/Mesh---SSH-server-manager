@@ -135,7 +135,7 @@ impl SshConnection {
         command: &str,
         exec_timeout: Duration,
     ) -> Result<String, SshError> {
-        timeout(exec_timeout, self.exec_inner(command))
+        timeout(exec_timeout, self.exec_inner(command, None))
             .await
             .map_err(|_| {
                 SshError::Command(format!(
@@ -145,7 +145,30 @@ impl SshConnection {
             })?
     }
 
-    async fn exec_inner(&self, command: &str) -> Result<String, SshError> {
+    pub async fn exec_with_timeout_stream(
+        &self,
+        command: &str,
+        exec_timeout: Duration,
+        on_chunk: Option<Arc<dyn Fn(String, bool) + Send + Sync>>,
+    ) -> Result<String, SshError> {
+        timeout(
+            exec_timeout,
+            self.exec_inner(command, on_chunk),
+        )
+        .await
+        .map_err(|_| {
+            SshError::Command(format!(
+                "command timed out after {}s",
+                exec_timeout.as_secs()
+            ))
+        })?
+    }
+
+    async fn exec_inner(
+        &self,
+        command: &str,
+        on_chunk: Option<Arc<dyn Fn(String, bool) + Send + Sync>>,
+    ) -> Result<String, SshError> {
         // Hold the session mutex only while opening the channel, not during I/O.
         let mut channel = {
             let session = self.session.lock().await;
@@ -167,10 +190,18 @@ impl SshConnection {
         loop {
             match channel.wait().await {
                 Some(ChannelMsg::Data { data }) => {
-                    stdout.push_str(&String::from_utf8_lossy(&data));
+                    let chunk = String::from_utf8_lossy(&data).to_string();
+                    if let Some(callback) = &on_chunk {
+                        callback(chunk.clone(), false);
+                    }
+                    stdout.push_str(&chunk);
                 }
                 Some(ChannelMsg::ExtendedData { data, .. }) => {
-                    stderr.push_str(&String::from_utf8_lossy(&data));
+                    let chunk = String::from_utf8_lossy(&data).to_string();
+                    if let Some(callback) = &on_chunk {
+                        callback(chunk.clone(), true);
+                    }
+                    stderr.push_str(&chunk);
                 }
                 Some(ChannelMsg::ExitStatus { exit_status }) => {
                     exit_code = exit_status;

@@ -1,0 +1,14 @@
+LINE: 668
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\deploy.rs
+
+=== OLD ===
+    let script = format!(
+        r#"sh -lc '{PATH_EXPORT}; ROOT={DEPLOY_ROOT}; echo MESH_DEPLOY_ROOT|$ROOT; for d in "$ROOT"/*; do [ -d "$d" ] || continue; name=$(basename "$d"); url=""; if [ -f "$d/.mesh-repo" ]; then url=$(cat "$d/.mesh-repo" 2>/dev/null); fi; echo MESH_DEPLOY|$name|$url|$d; done'"#
+    );
+
+=== NEW ===
+    let script = format!(
+        r#"sh -lc '{PATH_EXPORT}; ROOT={DEPLOY_ROOT}; echo MESH_DEPLOY_ROOT|$ROOT; for d in "$ROOT"/*; do [ -d "$d" ] || continue; name=$(basename "$d"); url=""; if [ -f "$d/.mesh-repo" ]; then url=$(cat "$d/.mesh-repo" 2>/dev/null); fi; src="github"; if [ -f "$d/.mesh-source" ]; then src=$(cat "$d/.mesh-source" 2>/dev/null); fi; extra=""; if [ -f "$d/.mesh-local-path" ]; then extra=$(cat "$d/.mesh-local-path" 2>/dev/null); elif [ -f "$d/.mesh-server-path" ]; then extra=$(cat "$d/.mesh-server-path" 2>/dev/null); fi; echo MESH_DEPLOY|$name|$url|$d|$src|$extra; done'"#
+    );
+

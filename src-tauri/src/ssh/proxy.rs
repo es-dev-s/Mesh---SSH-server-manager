@@ -100,6 +100,8 @@ pub struct NginxProxyOverview {
     pub unproxied_apps: Vec<UnproxiedPm2App>,
     pub listening_ports: Vec<ListeningPort>,
     pub dns_ip: String,
+    pub server_host: String,
+    pub base_domain: String,
     pub passwordless_sudo: bool,
     pub fetched_at: String,
 }
@@ -193,6 +195,8 @@ struct ListeningEntry {
 pub async fn collect_overview(
     connection: &SshConnection,
     dns_ip: &str,
+    server_host: &str,
+    base_domain: &str,
 ) -> Result<NginxProxyOverview, ProxyError> {
     let configs = read_nginx_configs(connection).await?;
     let listening = read_listening_ports(connection).await?;
@@ -264,6 +268,8 @@ pub async fn collect_overview(
         unproxied_apps,
         listening_ports,
         dns_ip: dns_ip.to_string(),
+        server_host: server_host.to_string(),
+        base_domain: base_domain.to_string(),
         passwordless_sudo,
         fetched_at: unix_timestamp(),
     })
@@ -272,6 +278,8 @@ pub async fn collect_overview(
 pub async fn stage_proxy(
     connection: &SshConnection,
     dns_ip: &str,
+    server_host: &str,
+    base_domain: &str,
     domain: &str,
     port: u16,
     websocket_enabled: bool,
@@ -281,7 +289,7 @@ pub async fn stage_proxy(
     ensure_not_protected_filename(&domain)?;
     ensure_app_config_exists(connection).await?;
 
-    let overview = collect_overview(connection, dns_ip).await?;
+    let overview = collect_overview(connection, dns_ip, server_host, base_domain).await?;
     if overview
         .proxies
         .iter()
@@ -300,7 +308,7 @@ pub async fn stage_proxy(
     verify_staged_config(connection, &domain).await?;
 
     let apply_commands = build_apply_commands(&domain, &staged_path);
-    let dns = build_dns_instructions(&domain, dns_ip);
+    let dns = build_dns_instructions(&domain, dns_ip, base_domain);
 
     Ok(StageProxyResult {
         domain,
@@ -320,11 +328,22 @@ pub async fn stage_proxy(
 pub async fn create_proxy(
     connection: &SshConnection,
     dns_ip: &str,
+    server_host: &str,
+    base_domain: &str,
     domain: &str,
     port: u16,
     websocket_enabled: bool,
 ) -> Result<CreateProxyResult, ProxyError> {
-    let staged = stage_proxy(connection, dns_ip, domain, port, websocket_enabled).await?;
+    let staged = stage_proxy(
+        connection,
+        dns_ip,
+        server_host,
+        base_domain,
+        domain,
+        port,
+        websocket_enabled,
+    )
+    .await?;
 
     if !check_passwordless_sudo(connection).await? {
         return Ok(CreateProxyResult {
@@ -421,7 +440,7 @@ pub async fn remove_proxy(
     let domain = validate_domain(domain)?;
     ensure_removable_domain(&domain)?;
 
-    let overview = collect_overview(connection, "0.0.0.0").await?;
+    let overview = collect_overview(connection, "0.0.0.0", "", "").await?;
     let Some(entry) = overview
         .proxies
         .iter()
@@ -537,6 +556,10 @@ async fn check_passwordless_sudo(connection: &SshConnection) -> Result<bool, Pro
     Ok(payload.trim() == "yes")
 }
 
+pub async fn ensure_app_nginx_config(connection: &SshConnection) -> Result<(), ProxyError> {
+    ensure_app_config_exists(connection).await
+}
+
 async fn ensure_app_config_exists(connection: &SshConnection) -> Result<(), ProxyError> {
     let escaped = shell_single_quote(APP_NGINX_CONFIG);
     let payload = connection
@@ -593,19 +616,39 @@ async fn verify_staged_config(connection: &SshConnection, domain: &str) -> Resul
 async fn apply_proxy_auto(connection: &SshConnection, domain: &str) -> Result<(), ProxyError> {
     let filename = staged_block_filename(domain);
     let escaped_app = shell_single_quote(APP_NGINX_CONFIG);
+    let domain_marker = shell_single_quote(&format!("server_name {domain};"));
     let script = format!(
         r#"sh -lc 'set -e
 BLOCK="$HOME/{STAGING_DIR}/{filename}"
 APP={escaped_app}
+DOMAIN_MARKER={domain_marker}
 if [ ! -s "$BLOCK" ]; then
   echo "staged block missing: $BLOCK" >&2
   exit 10
 fi
-sudo env BLOCK="$BLOCK" APP="$APP" bash -c '"'"'set -e
-cp "$APP" "$APP.bak.$(date +%s)"
+sudo env BLOCK="$BLOCK" APP="$APP" DOMAIN_MARKER="$DOMAIN_MARKER" bash -c '"'"'set -e
+if grep -Fq "$DOMAIN_MARKER" "$APP" 2>/dev/null; then
+  echo already-applied
+  exit 0
+fi
+Bak="$APP.bak.$(date +%s)"
+cp "$APP" "$Bak"
+restore() {{ cp "$Bak" "$APP"; rm -f "$Bak"; }}
+trap restore ERR
 cat "$BLOCK" >> "$APP"
-nginx -t
-systemctl reload nginx
+if ! nginx -t; then
+  restore
+  trap - ERR
+  exit 11
+fi
+if ! systemctl reload nginx; then
+  restore
+  trap - ERR
+  exit 12
+fi
+trap - ERR
+rm -f "$Bak"
+rm -f "$BLOCK"
 echo applied'"'"''"#
     );
 
@@ -632,19 +675,39 @@ echo applied'"'"''"#
     }
 }
 
-fn build_apply_commands(_domain: &str, staged_path: &str) -> Vec<String> {
+fn build_apply_commands(domain: &str, staged_path: &str) -> Vec<String> {
     let script = format!(
         r#"BLOCK="{staged_path}"
+APP={APP_NGINX_CONFIG}
+DOMAIN_MARKER="server_name {domain};"
 test -f "$BLOCK" || {{ echo 'Missing staged file — click Stage proxy in Mesh first'; exit 1; }}
+if grep -Fq "$DOMAIN_MARKER" "$APP" 2>/dev/null; then
+  echo "Domain {domain} is already configured in nginx."
+  exit 0
+fi
 cat "$BLOCK"
 echo ""
 echo "Applying nginx config (enter sudo password once)..."
-sudo env BLOCK="$BLOCK" bash -c 'set -e
+sudo env BLOCK="$BLOCK" DOMAIN_MARKER="$DOMAIN_MARKER" bash -c 'set -e
 APP={APP_NGINX_CONFIG}
-cp "$APP" "$APP.bak.$(date +%Y%m%d%H%M%S)"
+Bak="$APP.bak.$(date +%Y%m%d%H%M%S)"
+cp "$APP" "$Bak"
+restore() {{ cp "$Bak" "$APP"; rm -f "$Bak"; }}
+trap restore ERR
 cat "$BLOCK" >> "$APP"
-nginx -t
-systemctl reload nginx
+if ! nginx -t; then
+  restore
+  trap - ERR
+  exit 11
+fi
+if ! systemctl reload nginx; then
+  restore
+  trap - ERR
+  exit 12
+fi
+trap - ERR
+rm -f "$Bak"
+rm -f "$BLOCK"
 echo "Done — proxy live."'"#
     );
     vec![
@@ -653,21 +716,35 @@ echo "Done — proxy live."'"#
     ]
 }
 
-fn build_dns_instructions(domain: &str, dns_ip: &str) -> DnsInstructions {
-    let name = dns_record_name(domain);
+fn build_dns_instructions(domain: &str, dns_ip: &str, base_domain: &str) -> DnsInstructions {
+    let name = dns_record_name(domain, base_domain);
     DnsInstructions {
         domain: domain.to_string(),
         record_type: "A".into(),
         name,
         ipv4: dns_ip.to_string(),
-        proxy_status: "DNS only (grey cloud in Cloudflare)".into(),
+        proxy_status: "DNS only — disable CDN/proxy mode if your provider offers it (e.g. grey cloud in Cloudflare)".into(),
         certbot_command: format!("sudo certbot --nginx -d {domain}"),
     }
 }
 
-fn dns_record_name(domain: &str) -> String {
+fn dns_record_name(domain: &str, base_domain: &str) -> String {
+    let domain = domain.trim().to_ascii_lowercase();
+    let base = base_domain.trim().to_ascii_lowercase();
+    if !base.is_empty() {
+        if domain == base {
+            return "@".into();
+        }
+        let suffix = format!(".{base}");
+        if domain.ends_with(&suffix) {
+            return domain
+                .strip_suffix(&suffix)
+                .unwrap_or(&domain)
+                .to_string();
+        }
+    }
     if domain.contains('.') {
-        domain.split('.').next().unwrap_or(domain).to_string()
+        domain.split('.').next().unwrap_or(&domain).to_string()
     } else {
         domain.to_string()
     }
@@ -813,10 +890,24 @@ if [ ! -s "$STAGED" ]; then
   exit 10
 fi
 sudo env STAGED="$STAGED" TARGET="$TARGET" bash -c '"'"'set -e
-cp "$TARGET" "$TARGET.bak.$(date +%s)"
+Bak="$TARGET.bak.$(date +%s)"
+cp "$TARGET" "$Bak"
+restore() {{ cp "$Bak" "$TARGET"; rm -f "$Bak"; }}
+trap restore ERR
 cp "$STAGED" "$TARGET"
-nginx -t
-systemctl reload nginx
+if ! nginx -t; then
+  restore
+  trap - ERR
+  exit 11
+fi
+if ! systemctl reload nginx; then
+  restore
+  trap - ERR
+  exit 12
+fi
+trap - ERR
+rm -f "$Bak"
+rm -f "$STAGED"
 echo removed'"'"''"#
     );
 
@@ -843,10 +934,24 @@ TARGET="{config_path}"
 test -f "$STAGED" || {{ echo 'Missing staged file — click Remove in Mesh first'; exit 1; }}
 echo "Removing nginx block for {domain} (enter sudo password once)..."
 sudo env STAGED="$STAGED" TARGET="$TARGET" bash -c 'set -e
-cp "$TARGET" "$TARGET.bak.$(date +%Y%m%d%H%M%S)"
+Bak="$TARGET.bak.$(date +%Y%m%d%H%M%S)"
+cp "$TARGET" "$Bak"
+restore() {{ cp "$Bak" "$TARGET"; rm -f "$Bak"; }}
+trap restore ERR
 cp "$STAGED" "$TARGET"
-nginx -t
-systemctl reload nginx
+if ! nginx -t; then
+  restore
+  trap - ERR
+  exit 11
+fi
+if ! systemctl reload nginx; then
+  restore
+  trap - ERR
+  exit 12
+fi
+trap - ERR
+rm -f "$Bak"
+rm -f "$STAGED"
 echo "Done — proxy removed."'"#
     );
     vec![

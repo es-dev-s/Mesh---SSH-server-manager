@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { loadStoreValue, saveStoreValue, STORE_KEYS } from "../lib/persistence";
 import { useExplorerStore } from "../stores/useExplorerStore";
+import { normalizePageId } from "../pages/page-config";
 import { useNavigationStore } from "../stores/useNavigationStore";
 import { useServerTabsStore } from "../stores/useServerTabsStore";
 import { useSidebarStore } from "../stores/useSidebarStore";
@@ -30,10 +31,15 @@ export function useUiPersistence() {
       if (cancelled) return;
 
       if (navigation?.activePageId) {
-        useNavigationStore.setState({ activePageId: navigation.activePageId as never });
+        useNavigationStore.setState({
+          activePageId: normalizePageId(navigation.activePageId),
+        });
       }
       if (sidebar) {
-        useSidebarStore.setState({ isExpanded: sidebar.isExpanded });
+        useSidebarStore.setState({
+          isExpanded: sidebar.isExpanded,
+          transitionReady: true,
+        });
       }
       if (explorer) {
         useExplorerStore.setState({
@@ -49,6 +55,9 @@ export function useUiPersistence() {
       }
 
       hydrated.current = true;
+      if (!sidebar) {
+        useSidebarStore.getState().markHydrated();
+      }
     }
 
     void hydrate();

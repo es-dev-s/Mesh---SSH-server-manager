@@ -25,6 +25,8 @@ export type NginxProxyOverview = {
   unproxiedApps: UnproxiedPm2App[];
   listeningPorts: ListeningPort[];
   dnsIp: string;
+  serverHost: string;
+  baseDomain: string;
   passwordlessSudo: boolean;
   fetchedAt: string;
 };

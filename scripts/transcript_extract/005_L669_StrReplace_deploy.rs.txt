@@ -1,0 +1,113 @@
+LINE: 669
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\deploy.rs
+
+=== OLD ===
+    )
+}
+
+pub async fn read_deploy_env(
+
+=== NEW ===
+    )
+}
+
+pub async fn run_deploy_from_upload(
+    connection: &SshConnection,
+    server_host: &str,
+    archive_remote_path: &str,
+    local_label: &str,
+    source_type: &str,
+    build_command: Option<&str>,
+    start_command: &str,
+    app_name: Option<&str>,
+    env_content: Option<&str>,
+    on_log: Option<Arc<dyn Fn(String, bool) + Send + Sync>>,
+) -> Result<DeployResult, DeployError> {
+    let slug = app_name
+        .map(validate_app_name)
+        .transpose()?
+        .unwrap_or_else(|| slug_from_label(local_label));
+    validate_app_name(&slug)?;
+
+    let start_command = start_command.trim();
+    let build_command = build_command.map(str::trim).filter(|s| !s.is_empty());
+    let env_content = env_content.map(str::trim).filter(|s| !s.is_empty());
+    let pm2_name = format!("mesh-{slug}");
+    let deploy_dir = format!("{DEPLOY_ROOT}/{slug}");
+
+    let body = build_deploy_body(
+        DeployMode::Upload {
+            archive_remote_path,
+            local_label,
+            source_type,
+            build_command,
+            start_command,
+            env_content,
+        },
+        &slug,
+        &pm2_name,
+    );
+    let (payload, failed) = exec_deploy_script(connection, &body, on_log).await?;
+    finish_deploy_result(
+        slug,
+        String::new(),
+        deploy_dir,
+        pm2_name,
+        server_host,
+        payload,
+        failed,
+    )
+}
+
+pub async fn run_deploy_from_server_path(
+    connection: &SshConnection,
+    server_host: &str,
+    server_path: &str,
+    build_command: Option<&str>,
+    start_command: &str,
+    app_name: Option<&str>,
+    env_content: Option<&str>,
+    on_log: Option<Arc<dyn Fn(String, bool) + Send + Sync>>,
+) -> Result<DeployResult, DeployError> {
+    let server_path = server_path.trim();
+    if server_path.is_empty() || server_path.contains('\n') {
+        return Err(DeployError::Operation("Invalid server folder path".into()));
+    }
+
+    let slug = app_name
+        .map(validate_app_name)
+        .transpose()?
+        .unwrap_or_else(|| slug_from_label(server_path));
+    validate_app_name(&slug)?;
+
+    let start_command = start_command.trim();
+    let build_command = build_command.map(str::trim).filter(|s| !s.is_empty());
+    let env_content = env_content.map(str::trim).filter(|s| !s.is_empty());
+    let pm2_name = format!("mesh-{slug}");
+    let deploy_dir = format!("{DEPLOY_ROOT}/{slug}");
+
+    let body = build_deploy_body(
+        DeployMode::ServerPath {
+            server_path,
+            build_command,
+            start_command,
+            env_content,
+        },
+        &slug,
+        &pm2_name,
+    );
+    let (payload, failed) = exec_deploy_script(connection, &body, on_log).await?;
+    finish_deploy_result(
+        slug,
+        String::new(),
+        deploy_dir,
+        pm2_name,
+        server_host,
+        payload,
+        failed,
+    )
+}
+
+pub async fn read_deploy_env(
+

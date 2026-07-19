@@ -1,0 +1,12 @@
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\capabilities\default.json
+
+=== OLD ===
+    "opener:default",
+    "allow-mesh-commands"
+
+=== NEW ===
+    "opener:default",
+    "dialog:default",
+    "allow-mesh-commands"
+

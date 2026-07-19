@@ -1,0 +1,645 @@
+TOOL: Write
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src\pages\deploy\DeployProjectPanel.tsx
+
+=== CONTENTS ===
+import { openUrl } from "@tauri-apps/plugin-opener";
+import {
+  CheckCircle2,
+  ExternalLink,
+  Globe,
+  Loader2,
+  Rocket,
+  Save,
+  Terminal,
+  Trash2,
+  X,
+  XCircle,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { LogTerminal } from "../../components/ui/LogTerminal";
+import { useNavigationStore } from "../../stores/useNavigationStore";
+import { useServerTabsStore } from "../../stores/useServerTabsStore";
+import type { DeployDraft, DeployResult, DeploySelection, DeployUploadProgress } from "../../types/deploy";
+import { EnvVarEditor, parseEnvContent, serializeEnvRows, type EnvVarRow } from "./EnvVarEditor";
+import {
+  pullDeployRequest,
+  readDeployCommandsRequest,
+  readDeployEnvRequest,
+  removeDeploymentRequest,
+  runDeployFromLocalRequest,
+  runDeployFromServerPathRequest,
+  runDeployRequest,
+  saveDeployCommandsRequest,
+} from "./useDeployOverview";
+
+type PanelTab = "config" | "environment" | "logs" | "manage";
+
+const fieldClassName =
+  "mt-1.5 w-full rounded-xl border border-white/[0.06] bg-[#0c0c0d]/80 px-3.5 py-2.5 text-[13px] text-white outline-none transition-colors placeholder:text-neutral-600 focus:border-white/[0.18]";
+const labelClassName =
+  "text-[11px] font-semibold uppercase tracking-[0.08em] text-neutral-500";
+
+function sourceLabel(sourceType: DeployDraft["sourceType"]) {
+  switch (sourceType) {
+    case "github":
+      return "GitHub";
+    case "local":
+      return "Local folder";
+    case "external":
+      return "External codebase";
+    case "server":
+      return "Server folder";
+  }
+}
+
+function deployButtonLabel(sourceType: DeployDraft["sourceType"], isDraft: boolean) {
+  if (!isDraft) return "Redeploy";
+  if (sourceType === "local" || sourceType === "external") return "Upload & deploy";
+  if (sourceType === "server") return "Deploy from server folder";
+  return "Deploy to server";
+}
+
+export function DeployProjectPanel({
+  selection,
+  logLines,
+  deployActive,
+  uploadProgress,
+  onClose,
+  onDraftChange,
+  onDraftRemove,
+  onDeployed,
+  onDeleted,
+  onDeployStart,
+  onDeployFinish,
+}: {
+  selection: DeploySelection;
+  logLines: string[];
+  deployActive: boolean;
+  uploadProgress: DeployUploadProgress | null;
+  onClose: () => void;
+  onDraftChange: (draft: DeployDraft) => void;
+  onDraftRemove: (id: string) => void;
+  onDeployed: (result: DeployResult) => void;
+  onDeleted: (appName: string) => void;
+  onDeployStart: () => void;
+  onDeployFinish: () => void;
+}) {
+  const setPage = useNavigationStore((state) => state.setPage);
+  const addTab = useServerTabsStore((state) => state.addTab);
+  const [tab, setTab] = useState<PanelTab>("config");
+  const [submitting, setSubmitting] = useState(false);
+  const [pulling, setPulling] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [savingCommands, setSavingCommands] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [lastResult, setLastResult] = useState<DeployResult | null>(null);
+
+  const isDraft = selection.kind === "draft";
+  const draft = isDraft ? selection.draft : null;
+  const entry = !isDraft ? selection.entry : null;
+
+  const [appName, setAppName] = useState("");
+  const [repoUrl, setRepoUrl] = useState("");
+  const [localPath, setLocalPath] = useState("");
+  const [serverPath, setServerPath] = useState("");
+  const [installCommand, setInstallCommand] = useState("");
+  const [buildCommand, setBuildCommand] = useState("");
+  const [startCommand, setStartCommand] = useState("npm start");
+  const [envRows, setEnvRows] = useState<EnvVarRow[]>([]);
+  const [sourceType, setSourceType] = useState<DeployDraft["sourceType"]>("github");
+
+  useEffect(() => {
+    setError(null);
+    setMessage(null);
+    setLastResult(null);
+    setTab("config");
+
+    if (selection.kind === "draft") {
+      const next = selection.draft;
+      setAppName(next.appName);
+      setRepoUrl(next.repoUrl);
+      setLocalPath(next.localPath);
+      setServerPath(next.serverPath);
+      setInstallCommand(next.installCommand);
+      setBuildCommand(next.buildCommand);
+      setStartCommand(next.startCommand || "npm start");
+      setEnvRows(next.envRows);
+      setSourceType(next.sourceType);
+      return;
+    }
+
+    const deployed = selection.entry;
+    setAppName(deployed.appName);
+    setRepoUrl(deployed.repoUrl ?? "");
+    setLocalPath(
+      deployed.sourceType === "local" || deployed.sourceType === "external"
+        ? deployed.sourcePath ?? ""
+        : "",
+    );
+    setServerPath(deployed.sourceType === "server" ? deployed.sourcePath ?? "" : "");
+    setSourceType(deployed.sourceType);
+    setStartCommand("npm start");
+    setBuildCommand("");
+    setInstallCommand("");
+    setEnvRows([]);
+
+    void readDeployCommandsRequest(deployed.appName)
+      .then(([install, build, start]) => {
+        setInstallCommand(install);
+        setBuildCommand(build);
+        if (start.trim()) setStartCommand(start);
+      })
+      .catch(() => undefined);
+
+    void readDeployEnvRequest(deployed.appName)
+      .then((content) => {
+        if (content.trim()) setEnvRows(parseEnvContent(content));
+      })
+      .catch(() => undefined);
+  }, [selection]);
+
+  function syncDraft() {
+    if (!draft) return;
+    onDraftChange({
+      ...draft,
+      appName,
+      repoUrl,
+      localPath,
+      serverPath,
+      installCommand,
+      buildCommand,
+      startCommand,
+      envRows,
+      sourceType,
+    });
+  }
+
+  async function handleDeploy() {
+    setError(null);
+    setMessage(null);
+    if (isDraft) syncDraft();
+
+    if (!startCommand.trim()) {
+      setError("Start command is required.");
+      return;
+    }
+    if (sourceType === "github" && !repoUrl.trim()) {
+      setError("Repository URL is required.");
+      return;
+    }
+    if ((sourceType === "local" || sourceType === "external") && !localPath.trim()) {
+      setError("Local folder path is required.");
+      return;
+    }
+    if (sourceType === "server" && !serverPath.trim()) {
+      setError("Server folder path is required.");
+      return;
+    }
+
+    setSubmitting(true);
+    setTab("logs");
+    onDeployStart();
+    try {
+      const envContent = serializeEnvRows(envRows) || undefined;
+      let result: DeployResult;
+
+      if (sourceType === "github") {
+        result = await runDeployRequest({
+          repoUrl: repoUrl.trim(),
+          buildCommand: buildCommand.trim() || undefined,
+          startCommand: startCommand.trim(),
+          appName: appName.trim() || undefined,
+          envContent,
+        });
+      } else if (sourceType === "server") {
+        result = await runDeployFromServerPathRequest({
+          serverPath: serverPath.trim(),
+          buildCommand: buildCommand.trim() || undefined,
+          startCommand: startCommand.trim(),
+          appName: appName.trim() || undefined,
+          envContent,
+        });
+      } else {
+        result = await runDeployFromLocalRequest({
+          localPath: localPath.trim(),
+          sourceType: sourceType === "external" ? "external" : "local",
+          buildCommand: buildCommand.trim() || undefined,
+          startCommand: startCommand.trim(),
+          appName: appName.trim() || undefined,
+          envContent,
+        });
+      }
+
+      setLastResult(result);
+      setMessage(result.message);
+      onDeployed(result);
+      if (isDraft && draft) onDraftRemove(draft.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+      onDeployFinish();
+    }
+  }
+
+  async function handlePull() {
+    if (!entry) return;
+    setPulling(true);
+    setError(null);
+    setTab("logs");
+    onDeployStart();
+    try {
+      const result = await pullDeployRequest(entry.appName);
+      setLastResult(result);
+      setMessage(result.message);
+      onDeployed(result);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPulling(false);
+      onDeployFinish();
+    }
+  }
+
+  async function handleSaveCommands() {
+    if (!entry) return;
+    setSavingCommands(true);
+    setError(null);
+    try {
+      await saveDeployCommandsRequest({
+        appName: entry.appName,
+        installCommand: installCommand.trim() || undefined,
+        buildCommand: buildCommand.trim() || undefined,
+        startCommand: startCommand.trim(),
+      });
+      setMessage("Commands saved on server.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingCommands(false);
+    }
+  }
+
+  async function handleRemove() {
+    if (!entry) return;
+    if (
+      !window.confirm(
+        `Remove deployment "${entry.appName}"? This stops PM2 and deletes its deploy directory.`,
+      )
+    ) {
+      return;
+    }
+    setRemoving(true);
+    setError(null);
+    try {
+      await removeDeploymentRequest(entry.appName);
+      onDeleted(entry.appName);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRemoving(false);
+    }
+  }
+
+  function openPm2Logs(name: string) {
+    setPage("server");
+    addTab({
+      type: "terminal",
+      id: `deploy-logs-${name}-${Date.now()}`,
+      title: `PM2 ${name}`,
+      startupCommand: `pm2 logs '${name.replace(/'/g, `'\\''`)}' --lines 80\n`,
+    });
+  }
+
+  const title = isDraft ? appName || "New deployment" : entry!.appName;
+  const subtitle = sourceLabel(sourceType);
+  const busy = submitting || pulling || deployActive;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 items-start justify-between gap-3 border-b border-white/[0.06] px-4 py-4">
+        <div className="min-w-0">
+          <p className="truncate text-[15px] font-semibold text-white">{title}</p>
+          <p className="mt-0.5 text-[11px] text-neutral-500">{subtitle}</p>
+          {!isDraft && entry?.pm2Status ? (
+            <p className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-neutral-400">
+              <span
+                className={[
+                  "h-1.5 w-1.5 rounded-full",
+                  entry.pm2Status === "online" ? "bg-emerald-400" : "bg-neutral-500",
+                ].join(" ")}
+              />
+              {entry.pm2Status}
+            </p>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-lg p-1.5 text-neutral-400 hover:bg-white/[0.06] hover:text-white"
+          aria-label="Close panel"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="flex shrink-0 gap-1 border-b border-white/[0.06] px-3 py-2">
+        {(
+          [
+            ["config", "Config"],
+            ["environment", "Env"],
+            ["logs", "Logs"],
+            ["manage", "Manage"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={[
+              "rounded-lg px-3 py-1.5 text-[11px] font-semibold transition-colors",
+              tab === id
+                ? "bg-white/[0.08] text-white"
+                : "text-neutral-500 hover:text-neutral-300",
+            ].join(" ")}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        {uploadProgress && deployActive ? (
+          <div className="mb-4 rounded-xl border border-sky-500/20 bg-sky-500/[0.08] px-4 py-3">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-sky-200">
+              <span>{uploadProgress.message}</span>
+              <span className="tabular-nums font-semibold">{uploadProgress.percent}%</span>
+            </div>
+            <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-black/30">
+              <div
+                className="h-full rounded-full bg-sky-400 transition-all duration-300 ease-out"
+                style={{ width: `${uploadProgress.percent}%` }}
+              />
+            </div>
+          </div>
+        ) : null}
+
+        {error ? (
+          <p className="mb-3 rounded-xl border border-red-500/20 bg-red-500/10 px-3 py-2 text-[11px] text-red-300">
+            {error}
+          </p>
+        ) : null}
+        {message ? (
+          <p className="mb-3 rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-300">
+            {message}
+          </p>
+        ) : null}
+
+        {tab === "config" ? (
+          <div className="space-y-4">
+            <label className="block">
+              <span className={labelClassName}>App name</span>
+              <input
+                value={appName}
+                onChange={(event) => setAppName(event.target.value)}
+                onBlur={() => isDraft && syncDraft()}
+                placeholder="my-app"
+                className={fieldClassName}
+              />
+            </label>
+
+            {sourceType === "github" ? (
+              <label className="block">
+                <span className={labelClassName}>GitHub repository</span>
+                <input
+                  value={repoUrl}
+                  onChange={(event) => setRepoUrl(event.target.value)}
+                  onBlur={() => isDraft && syncDraft()}
+                  placeholder="https://github.com/org/my-app.git"
+                  className={`${fieldClassName} font-mono text-[12px]`}
+                />
+              </label>
+            ) : null}
+
+            {sourceType === "local" || sourceType === "external" ? (
+              <label className="block">
+                <span className={labelClassName}>
+                  {sourceType === "external" ? "External folder path" : "Local folder path"}
+                </span>
+                <input
+                  value={localPath}
+                  onChange={(event) => setLocalPath(event.target.value)}
+                  onBlur={() => isDraft && syncDraft()}
+                  placeholder="C:\Projects\my-app"
+                  className={`${fieldClassName} font-mono text-[12px]`}
+                />
+              </label>
+            ) : null}
+
+            {sourceType === "server" ? (
+              <label className="block">
+                <span className={labelClassName}>Server folder</span>
+                <input
+                  value={serverPath}
+                  onChange={(event) => setServerPath(event.target.value)}
+                  onBlur={() => isDraft && syncDraft()}
+                  placeholder="/home/user/projects/my-app"
+                  className={`${fieldClassName} font-mono text-[12px]`}
+                />
+              </label>
+            ) : null}
+
+            <div className="grid gap-4">
+              <label className="block">
+                <span className={labelClassName}>Install command</span>
+                <input
+                  value={installCommand}
+                  onChange={(event) => setInstallCommand(event.target.value)}
+                  placeholder="npm ci"
+                  className={`${fieldClassName} font-mono text-[12px]`}
+                />
+              </label>
+              <label className="block">
+                <span className={labelClassName}>Build command</span>
+                <input
+                  value={buildCommand}
+                  onChange={(event) => setBuildCommand(event.target.value)}
+                  placeholder="npm run build"
+                  className={`${fieldClassName} font-mono text-[12px]`}
+                />
+              </label>
+              <label className="block">
+                <span className={labelClassName}>Start command</span>
+                <input
+                  value={startCommand}
+                  onChange={(event) => setStartCommand(event.target.value)}
+                  placeholder="npm start"
+                  className={`${fieldClassName} font-mono text-[12px]`}
+                />
+              </label>
+            </div>
+
+            {!isDraft ? (
+              <button
+                type="button"
+                disabled={savingCommands}
+                onClick={() => void handleSaveCommands()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.08] px-3 py-2 text-[12px] font-medium text-neutral-300 hover:bg-white/[0.04] disabled:opacity-50"
+              >
+                {savingCommands ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                Save commands
+              </button>
+            ) : null}
+
+            <div className="border-t border-white/[0.06] pt-4">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDeploy()}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-3 text-[13px] font-semibold text-white shadow-[0_8px_24px_rgba(14,165,233,0.2)] transition-colors hover:bg-sky-500 disabled:opacity-50"
+              >
+                {submitting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Rocket className="h-4 w-4" />
+                )}
+                {deployButtonLabel(sourceType, isDraft)}
+              </button>
+
+              {!isDraft && entry?.sourceType === "github" ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handlePull()}
+                  className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/[0.08] px-4 py-2.5 text-[12px] font-medium text-neutral-300 hover:bg-white/[0.04] disabled:opacity-50"
+                >
+                  {pulling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                  Pull & redeploy
+                </button>
+              ) : null}
+
+              <p className="mt-2 text-center text-[10px] text-neutral-600">
+                Stack auto-detects Go, Next.js, Vite, and Node
+              </p>
+            </div>
+          </div>
+        ) : null}
+
+        {tab === "environment" ? (
+          <EnvVarEditor
+            rows={envRows}
+            onChange={(rows) => {
+              setEnvRows(rows);
+              if (isDraft && draft) onDraftChange({ ...draft, envRows: rows });
+            }}
+          />
+        ) : null}
+
+        {tab === "logs" ? (
+          <div className="space-y-3">
+            <LogTerminal
+              lines={logLines}
+              title="Deploy output"
+              active={deployActive}
+              maxHeight={420}
+            />
+            {lastResult ? (
+              <ul className="space-y-1.5 rounded-xl border border-white/[0.05] bg-white/[0.02] px-3 py-3">
+                {lastResult.steps.map((step) => (
+                  <li key={`${step.label}-${step.detail}`} className="flex items-start gap-2 text-[11px]">
+                    {step.success ? (
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    ) : (
+                      <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
+                    )}
+                    <span className="text-neutral-300">
+                      <span className="font-semibold text-white">{step.label}</span> — {step.detail}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+
+        {tab === "manage" ? (
+          <div className="space-y-3">
+            {!isDraft && entry?.localUrl ? (
+              <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-4 py-3">
+                <p className={labelClassName}>Live URL</p>
+                <code className="mt-2 block break-all font-mono text-[11px] text-sky-300">
+                  {entry.localUrl}
+                </code>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void openUrl(entry.localUrl!)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] px-3 py-1.5 text-[11px] font-medium text-neutral-200 hover:bg-white/[0.04]"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Open
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPage("proxy")}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] px-3 py-1.5 text-[11px] font-medium text-neutral-200 hover:bg-white/[0.04]"
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                    Add proxy
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {!isDraft && entry ? (
+              <button
+                type="button"
+                onClick={() => openPm2Logs(entry.pm2Name)}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/[0.08] px-4 py-2.5 text-[12px] font-medium text-neutral-200 hover:bg-white/[0.04]"
+              >
+                <Terminal className="h-4 w-4" />
+                View PM2 logs
+              </button>
+            ) : null}
+
+            {!isDraft && entry ? (
+              <button
+                type="button"
+                disabled={removing}
+                onClick={() => void handleRemove()}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-red-500/20 px-4 py-2.5 text-[12px] font-medium text-red-300 hover:bg-red-500/10 disabled:opacity-50"
+              >
+                {removing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                Remove deployment
+              </button>
+            ) : null}
+
+            {isDraft ? (
+              <button
+                type="button"
+                onClick={() => draft && onDraftRemove(draft.id)}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-red-500/20 px-4 py-2.5 text-[12px] font-medium text-red-300 hover:bg-red-500/10"
+              >
+                <Trash2 className="h-4 w-4" />
+                Discard draft
+              </button>
+            ) : null}
+
+            {isDraft ? (
+              <p className="text-[11px] leading-relaxed text-neutral-500">
+                Configure commands in Config, set environment variables in Env, then deploy from the
+                primary action in Config.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}

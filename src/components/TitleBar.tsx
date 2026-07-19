@@ -5,7 +5,7 @@ import {
   chromeButtonClass,
 } from "../lib/interaction";
 import { SIDEBAR_RAIL_WIDTH, TITLE_BAR_HEIGHT } from "../lib/layout";
-import { getPageMeta } from "../pages/page-config";
+import { getPageMeta, normalizePageId } from "../pages/page-config";
 import { useWindowDrag } from "../hooks/useWindowDrag";
 import { useNavigationStore } from "../stores/useNavigationStore";
 import { useSidebarStore } from "../stores/useSidebarStore";
@@ -18,11 +18,12 @@ export function TitleBar() {
   const isExpanded = useSidebarStore((state) => state.isExpanded);
   const toggle = useSidebarStore((state) => state.toggle);
   const activePageId = useNavigationStore((state) => state.activePageId);
-  const pageTitle = getPageMeta(activePageId).title;
+  const pageId = normalizePageId(activePageId);
+  const pageTitle = getPageMeta(pageId).title;
 
   const { pathStack, setPathStack, setSelectedId, items } = useExplorerStore();
   const breadcrumbs = getBreadcrumbs(pathStack);
-  const canGoBack = activePageId === "server" && pathStack.length > 0;
+  const canGoBack = pageId === "server" && pathStack.length > 0;
 
   const handleGoBack = () => {
     setPathStack((prev) => prev.slice(0, -1));
@@ -94,7 +95,7 @@ export function TitleBar() {
       </div>
 
       <h1 className="pointer-events-none absolute inset-x-0 flex items-center justify-center text-center">
-        {activePageId === "server" ? (
+        {pageId === "server" ? (
           <div
             className="flex flex-col items-center justify-center pointer-events-auto select-none"
             data-no-drag="true"

@@ -50,10 +50,7 @@ impl OtaConfig {
             .ok()
             .map(|value| !value.trim().is_empty())
             .unwrap_or(false)
-            || option_env!("MESH_OTA_PUBKEY")
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .is_some();
+            || option_env!("MESH_OTA_PUBKEY_CONFIGURED").is_some();
 
         let enabled = public_manifest_url.is_some()
             || (account_id.is_some()

@@ -1,0 +1,20 @@
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\upload.rs
+
+=== OLD ===
+pub fn pack_directory(source: &Path) -> Result<PathBuf, UploadError> {
+    let parent = source
+        .parent()
+        .ok_or_else(|| UploadError::Local("Invalid folder path".into()))?;
+    let _ = parent;
+
+    let stamp = SystemTime::now()
+
+=== NEW ===
+pub fn pack_directory(source: &Path) -> Result<PathBuf, UploadError> {
+    if !source.is_dir() {
+        return Err(UploadError::Local(format!("Not a directory: {}", source.display())));
+    }
+
+    let stamp = SystemTime::now()
+

@@ -1,0 +1,236 @@
+LINE: 673
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\manager.rs
+
+=== OLD ===
+        if result.is_ok() {
+            self.session.reset_probe_failure_streak();
+        }
+        result
+    }
+
+    pub async fn read_deploy_env(&self, app_name: &str) -> Result<String, DeployError> {
+
+=== NEW ===
+        if result.is_ok() {
+            self.session.reset_probe_failure_streak();
+        }
+        result
+    }
+
+    pub async fn run_deploy_from_local(
+        &self,
+        app: &AppHandle,
+        local_path: &str,
+        source_type: &str,
+        build_command: Option<&str>,
+        start_command: &str,
+        app_name: Option<&str>,
+        env_content: Option<&str>,
+    ) -> Result<deploy::DeployResult, DeployError> {
+        use super::upload::{self, UploadError};
+
+        let _ = app.emit(deploy::DEPLOY_LOG_EVENT, deploy::DeployLogLine {
+            chunk: "— Packaging local codebase —".into(),
+            stderr: false,
+        });
+
+        let local_dir = upload::validate_local_directory(local_path)
+            .map_err(|error| DeployError::Operation(error.to_string()))?;
+        let archive = upload::pack_directory(&local_dir)
+            .map_err(|error| DeployError::Operation(error.to_string()))?;
+
+        let server_host = self.server_host()?;
+        let local_label = local_path.to_string();
+        let source_type = source_type.to_string();
+        let start_command = start_command.to_string();
+        let app_name = app_name.map(str::to_string);
+        let build_command = build_command.map(str::to_string);
+        let env_content = env_content.map(str::to_string);
+        let app = app.clone();
+
+        let result = self
+            .session
+            .with_connection(|connection| {
+                let app = app.clone();
+                let archive = archive.clone();
+                async move {
+                    let remote_archive = format!(
+                        "/tmp/mesh-upload-{}.tar.gz",
+                        uuid::Uuid::new_v4()
+                    );
+
+                    let upload_progress = {
+                        let app = app.clone();
+                        Arc::new(move |progress: upload::DeployUploadProgress| {
+                            let _ = app.emit(upload::DEPLOY_UPLOAD_PROGRESS_EVENT, progress);
+                        }) as Arc<dyn Fn(upload::DeployUploadProgress) + Send + Sync>
+                    };
+
+                    if let Err(error) = upload::upload_file_with_progress(
+                        &connection,
+                        &archive,
+                        &remote_archive,
+                        Some(upload_progress),
+                    )
+                    .await
+                    {
+                        upload::cleanup_archive(&archive);
+                        return Err(SessionError::Operation(error.to_string()));
+                    }
+                    upload::cleanup_archive(&archive);
+
+                    let _ = app.emit(deploy::DEPLOY_LOG_EVENT, deploy::DeployLogLine {
+                        chunk: "— Upload complete — starting build —".into(),
+                        stderr: false,
+                    });
+
+                    let emitter = Arc::new(Mutex::new(DeployLogEmitter::new(app.clone())));
+                    let on_log = {
+                        let emitter = emitter.clone();
+                        Arc::new(move |chunk: String, stderr: bool| {
+                            if let Ok(mut guard) = emitter.lock() {
+                                guard.push(&chunk, stderr);
+                            }
+                        }) as Arc<dyn Fn(String, bool) + Send + Sync>
+                    };
+
+                    deploy::run_deploy_from_upload(
+                        &connection,
+                        &server_host,
+                        &remote_archive,
+                        &local_label,
+                        &source_type,
+                        build_command.as_deref(),
+                        &start_command,
+                        app_name.as_deref(),
+                        env_content.as_deref(),
+                        Some(on_log),
+                    )
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+                }
+            })
+            .await
+            .map_err(map_deploy_session_error);
+
+        if result.is_ok() {
+            self.session.reset_probe_failure_streak();
+        }
+        result
+    }
+
+    pub async fn run_deploy_from_server_path(
+        &self,
+        app: &AppHandle,
+        server_path: &str,
+        build_command: Option<&str>,
+        start_command: &str,
+        app_name: Option<&str>,
+        env_content: Option<&str>,
+    ) -> Result<deploy::DeployResult, DeployError> {
+        let _ = app.emit(deploy::DEPLOY_LOG_EVENT, deploy::DeployLogLine {
+            chunk: "— Deploy from server folder —".into(),
+            stderr: false,
+        });
+        let server_host = self.server_host()?;
+        let server_path = server_path.to_string();
+        let start_command = start_command.to_string();
+        let app_name = app_name.map(str::to_string);
+        let build_command = build_command.map(str::to_string);
+        let env_content = env_content.map(str::to_string);
+        let app = app.clone();
+
+        let result = self
+            .session
+            .with_connection(|connection| {
+                let app = app.clone();
+                async move {
+                    let emitter = Arc::new(Mutex::new(DeployLogEmitter::new(app)));
+                    let on_log = {
+                        let emitter = emitter.clone();
+                        Arc::new(move |chunk: String, stderr: bool| {
+                            if let Ok(mut guard) = emitter.lock() {
+                                guard.push(&chunk, stderr);
+                            }
+                        }) as Arc<dyn Fn(String, bool) + Send + Sync>
+                    };
+                    deploy::run_deploy_from_server_path(
+                        &connection,
+                        &server_host,
+                        &server_path,
+                        build_command.as_deref(),
+                        &start_command,
+                        app_name.as_deref(),
+                        env_content.as_deref(),
+                        Some(on_log),
+                    )
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+                }
+            })
+            .await
+            .map_err(map_deploy_session_error);
+
+        if result.is_ok() {
+            self.session.reset_probe_failure_streak();
+        }
+        result
+    }
+
+    pub async fn read_deploy_commands(
+        &self,
+        app_name: &str,
+    ) -> Result<(String, String, String), DeployError> {
+        let app_name = app_name.to_string();
+        let result = self
+            .session
+            .with_connection(|connection| async move {
+                deploy::read_deploy_commands(&connection, &app_name)
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_deploy_session_error);
+
+        if result.is_ok() {
+            self.session.reset_probe_failure_streak();
+        }
+        result
+    }
+
+    pub async fn save_deploy_commands(
+        &self,
+        app_name: &str,
+        install_command: Option<&str>,
+        build_command: Option<&str>,
+        start_command: &str,
+    ) -> Result<(), DeployError> {
+        let app_name = app_name.to_string();
+        let start_command = start_command.to_string();
+        let install_command = install_command.map(str::to_string);
+        let build_command = build_command.map(str::to_string);
+        let result = self
+            .session
+            .with_connection(|connection| async move {
+                deploy::save_deploy_commands(
+                    &connection,
+                    &app_name,
+                    install_command.as_deref(),
+                    build_command.as_deref(),
+                    &start_command,
+                )
+                .await
+                .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_deploy_session_error);
+
+        if result.is_ok() {
+            self.session.reset_probe_failure_streak();
+        }
+        result
+    }
+
+    pub async fn read_deploy_env(&self, app_name: &str) -> Result<String, DeployError> {
+

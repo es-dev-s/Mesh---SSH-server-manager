@@ -1,0 +1,91 @@
+LINE: 674
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\lib.rs
+
+=== OLD ===
+#[tauri::command]
+async fn read_deploy_env(
+
+=== NEW ===
+#[tauri::command]
+async fn run_deploy_from_local(
+    local_path: String,
+    source_type: String,
+    build_command: Option<String>,
+    start_command: String,
+    app_name: Option<String>,
+    env_content: Option<String>,
+    app: tauri::AppHandle,
+    service: tauri::State<'_, Arc<SshService>>,
+) -> Result<ssh::deploy::DeployResult, String> {
+    service
+        .run_deploy_from_local(
+            &app,
+            &local_path,
+            &source_type,
+            build_command.as_deref(),
+            &start_command,
+            app_name.as_deref(),
+            env_content.as_deref(),
+        )
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn run_deploy_from_server_path(
+    server_path: String,
+    build_command: Option<String>,
+    start_command: String,
+    app_name: Option<String>,
+    env_content: Option<String>,
+    app: tauri::AppHandle,
+    service: tauri::State<'_, Arc<SshService>>,
+) -> Result<ssh::deploy::DeployResult, String> {
+    service
+        .run_deploy_from_server_path(
+            &app,
+            &server_path,
+            build_command.as_deref(),
+            &start_command,
+            app_name.as_deref(),
+            env_content.as_deref(),
+        )
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn read_deploy_commands(
+    app_name: String,
+    service: tauri::State<'_, Arc<SshService>>,
+) -> Result<[String; 3], String> {
+    service
+        .read_deploy_commands(&app_name)
+        .await
+        .map(|(install, build, start)| [install, build, start])
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn save_deploy_commands(
+    app_name: String,
+    install_command: Option<String>,
+    build_command: Option<String>,
+    start_command: String,
+    service: tauri::State<'_, Arc<SshService>>,
+) -> Result<(), String> {
+    service
+        .save_deploy_commands(
+            &app_name,
+            install_command.as_deref(),
+            build_command.as_deref(),
+            &start_command,
+        )
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn read_deploy_env(
+

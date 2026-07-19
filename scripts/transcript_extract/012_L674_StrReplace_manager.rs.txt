@@ -1,0 +1,10 @@
+LINE: 674
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\manager.rs
+
+=== OLD ===
+        use super::upload::{self, UploadError};
+
+=== NEW ===
+        use super::upload;
+

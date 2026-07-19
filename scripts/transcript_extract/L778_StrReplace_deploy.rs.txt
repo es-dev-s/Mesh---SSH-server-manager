@@ -1,0 +1,9 @@
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\deploy.rs
+
+=== OLD ===
+    merge_mesh_pm2_deployments(&mut deployments).await?;
+
+=== NEW ===
+    merge_mesh_pm2_deployments(connection, &mut deployments).await?;
+

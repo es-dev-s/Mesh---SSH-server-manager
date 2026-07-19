@@ -1,0 +1,11 @@
+LINE: 667
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\mod.rs
+
+=== OLD ===
+pub mod deploy;
+
+=== NEW ===
+pub mod deploy;
+pub mod upload;
+

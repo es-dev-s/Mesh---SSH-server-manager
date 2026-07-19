@@ -7,7 +7,9 @@ import hashlib
 import hmac
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -85,11 +87,68 @@ def check_public_manifest(url: str) -> tuple[bool, str]:
         data = json.loads(body)
         version = data.get("version", "?")
         platforms = list((data.get("platforms") or {}).keys())
-        return True, f"manifest OK — version {version}, platforms: {', '.join(platforms) or 'none'}"
+        return True, f"manifest OK - version {version}, platforms: {', '.join(platforms) or 'none'}"
     except urllib.error.HTTPError as error:
+        if error.code == 403:
+            return (
+                False,
+                "HTTP 403 — R2 public access disabled. "
+                "Cloudflare dashboard > R2 > your bucket > Settings > Public Access > enable r2.dev",
+            )
         return False, f"HTTP {error.code} for {url}"
     except Exception as error:  # noqa: BLE001
         return False, str(error)
+
+
+def check_signing_key(root: Path, env: dict[str, str]) -> tuple[bool, str]:
+    key_path = root / ".tauri" / "mesh.key"
+    if not key_path.is_file():
+        return False, "missing .tauri/mesh.key — run: npx tauri signer generate -w .tauri/mesh.key --ci"
+
+    password = env.get("TAURI_SIGNING_PRIVATE_KEY_PASSWORD")
+    if password is None:
+        password = ""
+
+    with tempfile.NamedTemporaryFile(delete=False) as tmp:
+        tmp.write(b"mesh-ota-signing-check")
+        probe = Path(tmp.name)
+
+    env_vars = os.environ.copy()
+    env_vars["TAURI_SIGNING_PRIVATE_KEY_PATH"] = str(key_path.resolve())
+    env_vars["TAURI_SIGNING_PRIVATE_KEY_PASSWORD"] = password
+    env_vars.pop("TAURI_SIGNING_PRIVATE_KEY", None)
+
+    try:
+        result = subprocess.run(
+            ["npx", "tauri", "signer", "sign", str(probe)],
+            cwd=root,
+            env=env_vars,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            shell=os.name == "nt",
+        )
+    except subprocess.TimeoutExpired:
+        return False, "signing probe timed out — wrong password or encrypted key waiting for input"
+    finally:
+        probe.unlink(missing_ok=True)
+        Path(f"{probe}.sig").unlink(missing_ok=True)
+
+    if result.returncode == 0:
+        if password:
+            return True, "signing key decrypts with TAURI_SIGNING_PRIVATE_KEY_PASSWORD from .env"
+        return True, "signing key works (no password — typical for `tauri signer generate --ci`)"
+
+    detail = (result.stderr or result.stdout or "sign failed").strip()
+    lines = [line for line in detail.splitlines() if line.strip() and not line.startswith("npm ")]
+    hint = lines[-1] if lines else "sign failed"
+    if "password" in hint.lower() or "decrypt" in hint.lower():
+        return (
+            False,
+            "cannot decrypt .tauri/mesh.key - wrong or missing TAURI_SIGNING_PRIVATE_KEY_PASSWORD. "
+            "Existing installs require the original key; generating a new key pair requires a one-time manual reinstall.",
+        )
+    return False, f"signing probe failed: {hint}"
 
 
 def check_r2_object(account_id: str, bucket: str, key: str, access_key: str, secret_key: str) -> tuple[bool, str]:
@@ -125,6 +184,10 @@ def main() -> int:
     else:
         ok = False
         print("[fail] TAURI_UPDATER_PUBKEY missing — run: npx tauri signer generate -w .tauri/mesh.key")
+
+    passed, detail = check_signing_key(ROOT, env)
+    print(f"[{'ok' if passed else 'fail'}] Signing key: {detail}")
+    ok = ok and passed
 
     manifest_url = env.get("R2_UPDATE_MANIFEST_URL", "").strip()
     if manifest_url:

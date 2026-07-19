@@ -21,6 +21,8 @@ pub struct SshConfig {
     pub exec_timeout_secs: u64,
     /// IP shown in Proxy DNS instructions (Cloudflare A record). Defaults to SSH_HOST.
     pub dns_ip: String,
+    /// Default parent domain for subdomain proxies (e.g. salesradar.live).
+    pub proxy_base_domain: String,
 }
 
 #[derive(Debug, Error)]
@@ -76,6 +78,11 @@ pub fn load_ssh_config() -> Result<SshConfig, ConfigError> {
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| host.clone());
 
+    let proxy_base_domain = env::var("PROXY_BASE_DOMAIN")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "salesradar.live".into());
+
     Ok(SshConfig {
         name,
         user,
@@ -92,6 +99,7 @@ pub fn load_ssh_config() -> Result<SshConfig, ConfigError> {
         connect_timeout_secs: parse_u64("SSH_CONNECT_TIMEOUT_SECS", 15),
         exec_timeout_secs: parse_u64("SSH_EXEC_TIMEOUT_SECS", 45),
         dns_ip,
+        proxy_base_domain,
     })
 }
 
@@ -111,4 +119,25 @@ fn parse_u32(name: &str, default: u32) -> u32 {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(default)
+}
+
+pub fn default_timing() -> SshConfig {
+    SshConfig {
+        name: String::new(),
+        user: String::new(),
+        host: String::new(),
+        port: 22,
+        password: None,
+        key_path: None,
+        key_passphrase: None,
+        health_interval_secs: parse_u64("SSH_HEALTH_INTERVAL_SECS", 30),
+        stats_interval_secs: parse_u64("SSH_STATS_INTERVAL_SECS", 15),
+        probe_failure_threshold: parse_u32("SSH_PROBE_FAILURE_THRESHOLD", 3),
+        initial_retry_ms: parse_u64("SSH_INITIAL_RETRY_MS", 1_000),
+        max_retry_ms: parse_u64("SSH_MAX_RETRY_MS", 30_000),
+        connect_timeout_secs: parse_u64("SSH_CONNECT_TIMEOUT_SECS", 15),
+        exec_timeout_secs: parse_u64("SSH_EXEC_TIMEOUT_SECS", 45),
+        dns_ip: String::new(),
+        proxy_base_domain: "salesradar.live".into(),
+    }
 }

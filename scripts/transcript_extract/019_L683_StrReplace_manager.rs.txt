@@ -1,0 +1,58 @@
+LINE: 683
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\manager.rs
+
+=== OLD ===
+            .map_err(map_deploy_session_error)
+    }
+
+    pub async fn read_deploy_commands(
+        &self,
+        app_name: &str,
+    ) -> Result<(String, String, String), DeployError> {
+        let app_name = app_name.to_string();
+        self.session
+            .with_connection(|connection| async move {
+                deploy::read_deploy_commands(&connection, &app_name)
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_deploy_session_error)
+    }
+
+    pub async fn save_deploy_commands(
+        &self,
+        app_name: &str,
+        install_command: Option<&str>,
+        build_command: Option<&str>,
+        start_command: &str,
+    ) -> Result<(), DeployError> {
+        let app_name = app_name.to_string();
+        let install = install_command.map(str::to_string);
+        let build = build_command.map(str::to_string);
+        let start = start_command.to_string();
+        self.session
+            .with_connection(|connection| async move {
+                deploy::save_deploy_commands(
+                    &connection,
+                    &app_name,
+                    install.as_deref(),
+                    build.as_deref(),
+                    &start,
+                )
+                .await
+                .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_deploy_session_error)
+    }
+
+    pub async fn pull_deploy_with_options(
+
+=== NEW ===
+            .map_err(map_deploy_session_error)
+    }
+
+    pub async fn pull_deploy_with_options(
+

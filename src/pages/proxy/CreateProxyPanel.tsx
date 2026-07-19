@@ -14,7 +14,6 @@ import {
 import { useMemo, useState } from "react";
 import type { CreateProxyResult, UnproxiedPm2App } from "../../types/proxy";
 import {
-  PROXY_BASE_DOMAIN,
   buildFullDomain,
   cloudflareRecordName,
   executableApplyCommands,
@@ -27,6 +26,8 @@ type PortOption = { port: number; label: string };
 
 type CreateProxyPanelProps = {
   dnsIp: string;
+  baseDomain: string;
+  serverHost: string;
   passwordlessSudo: boolean;
   portOptions: PortOption[];
   unproxiedApps: UnproxiedPm2App[];
@@ -83,6 +84,8 @@ function StepBadge({
 
 export function CreateProxyPanel({
   dnsIp,
+  baseDomain,
+  serverHost,
   passwordlessSudo,
   portOptions,
   unproxiedApps,
@@ -102,10 +105,10 @@ export function CreateProxyPanel({
   const [websocketEnabled, setWebsocketEnabled] = useState(true);
   const [selectedApp, setSelectedApp] = useState<string | null>(null);
 
-  const fullDomain = useMemo(() => buildFullDomain(subdomain), [subdomain]);
+  const fullDomain = useMemo(() => buildFullDomain(subdomain, baseDomain), [subdomain, baseDomain]);
   const slug = normalizeSubdomain(subdomain);
-  const slugError = slug ? validateSubdomain(subdomain) : null;
-  const cfRecordName = cloudflareRecordName(fullDomain);
+  const slugError = slug ? validateSubdomain(subdomain, baseDomain) : null;
+  const cfRecordName = cloudflareRecordName(fullDomain, baseDomain);
   const parsedPort = Number(port);
   const portValid = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535;
 
@@ -119,7 +122,7 @@ export function CreateProxyPanel({
 
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
-    const validationError = validateSubdomain(subdomain);
+    const validationError = validateSubdomain(subdomain, baseDomain);
     if (validationError) return;
     if (!portValid) return;
     onSubmit(fullDomain, parsedPort, websocketEnabled);
@@ -156,7 +159,7 @@ ${ws}    }
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-[15px] font-semibold text-white">
-              New proxy · {PROXY_BASE_DOMAIN}
+              New proxy · {baseDomain}
             </h3>
           </div>
 
@@ -204,14 +207,14 @@ ${ws}    }
                   className="min-w-0 flex-1 bg-transparent px-3 py-3 text-[14px] font-medium text-white outline-none"
                 />
                 <div className="flex items-center border-l border-white/[0.08] bg-white/[0.03] px-3 text-[13px] font-medium text-neutral-400">
-                  .{PROXY_BASE_DOMAIN}
+                  .{baseDomain}
                 </div>
               </div>
             </label>
 
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <span className="rounded-lg bg-white/[0.04] px-2.5 py-1 font-mono text-[12px] text-sky-300">
-                {slug ? fullDomain : `your-name.${PROXY_BASE_DOMAIN}`}
+                {slug ? fullDomain : `your-name.${baseDomain}`}
               </span>
               {slugError && slug && (
                 <span className="text-[11px] text-red-300">{slugError}</span>
@@ -333,8 +336,15 @@ ${ws}    }
               <p className="text-[12px] font-semibold text-white">Cloudflare DNS preview</p>
             </div>
             <p className="mt-2 text-[12px] leading-relaxed text-neutral-400">
-              Point your subdomain to the server before or right after applying nginx — same flow
-              as your existing apps on this machine.
+              Point your subdomain to this server before or right after applying nginx.
+              {serverHost && dnsIp && serverHost !== dnsIp ? (
+                <>
+                  {" "}
+                  Public traffic uses{" "}
+                  <span className="font-mono text-neutral-300">{dnsIp}</span> (SSH host is{" "}
+                  {serverHost}).
+                </>
+              ) : null}
             </p>
 
             <div className="mt-4 overflow-hidden rounded-xl border border-white/[0.06]">
@@ -369,7 +379,7 @@ ${ws}    }
             <p className="mt-3 text-[11px] text-neutral-500">
               Full URL after DNS propagates:{" "}
               <span className="font-mono text-neutral-300">
-                http://{slug ? fullDomain : `subdomain.${PROXY_BASE_DOMAIN}`}
+                http://{slug ? fullDomain : `subdomain.${baseDomain}`}
               </span>
             </p>
           </div>

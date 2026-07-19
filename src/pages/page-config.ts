@@ -1,4 +1,4 @@
-export type PageId = "home" | "server" | "proxy" | "deploy";
+export type PageId = "home" | "server" | "proxy" | "projects" | "backup" | "settings";
 
 export type PageMeta = {
   id: PageId;
@@ -22,13 +22,30 @@ export const pages: Record<PageId, PageMeta> = {
     title: "Proxy",
     description: "Manage nginx reverse-proxy mappings and domain setup.",
   },
-  deploy: {
-    id: "deploy",
-    title: "Deploy",
-    description: "Deploy GitHub apps to the server with PM2 and go live.",
+  projects: {
+    id: "projects",
+    title: "Projects",
+    description: "Railway-style workspace for deployments, PostgreSQL, and Redis.",
+  },
+  backup: {
+    id: "backup",
+    title: "Backup & Migrations",
+    description: "PostgreSQL and Redis backups with restore when a database dies.",
+  },
+  settings: {
+    id: "settings",
+    title: "Settings",
+    description: "Manage SSH server profiles and active connection.",
   },
 };
 
 export function getPageMeta(pageId: PageId): PageMeta {
-  return pages[pageId];
+  return pages[pageId] ?? pages.home;
+}
+
+/** Legacy page ids from older builds — map to Projects. */
+export function normalizePageId(pageId: string): PageId {
+  if (pageId === "deploy" || pageId === "database") return "projects";
+  if (pageId in pages) return pageId as PageId;
+  return "home";
 }

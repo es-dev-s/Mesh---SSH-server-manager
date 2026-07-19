@@ -1,0 +1,51 @@
+LINE: 773
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\deploy.rs
+
+=== OLD ===
+async fn enrich_with_pm2_ports(
+
+=== NEW ===
+async fn merge_mesh_pm2_deployments(
+    connection: &SshConnection,
+    deployments: &mut Vec<DeploymentEntry>,
+) -> Result<(), DeployError> {
+    let script = format!(r#"sh -lc '{PATH_EXPORT}; pm2 jlist 2>/dev/null || echo "[]"'"#);
+    let payload = connection.exec(&script).await?;
+    let json_start = payload.find('[').unwrap_or(0);
+    let json: serde_json::Value = serde_json::from_str(&payload[json_start..]).unwrap_or_default();
+
+    let existing: std::collections::HashSet<String> =
+        deployments.iter().map(|entry| entry.app_name.clone()).collect();
+
+    let Some(list) = json.as_array() else {
+        return Ok(());
+    };
+
+    for item in list {
+        let name = item.get("name").and_then(|value| value.as_str()).unwrap_or("");
+        let Some(slug) = name.strip_prefix("mesh-") else {
+            continue;
+        };
+        if slug.is_empty() || existing.contains(slug) {
+            continue;
+        }
+
+        deployments.push(DeploymentEntry {
+            app_name: slug.to_string(),
+            repo_url: None,
+            deploy_dir: format!("{DEPLOY_ROOT}/{slug}"),
+            pm2_name: name.to_string(),
+            pm2_status: None,
+            port: None,
+            local_url: None,
+            source_type: "local".into(),
+            source_path: None,
+        });
+    }
+
+    Ok(())
+}
+
+async fn enrich_with_pm2_ports(
+

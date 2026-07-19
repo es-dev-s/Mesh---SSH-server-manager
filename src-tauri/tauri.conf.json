@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Mesh",
-  "version": "0.1.0",
+  "version": "0.1.11",
   "identifier": "com.mesh.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -20,7 +20,7 @@
         "minHeight": 640,
         "decorations": false,
         "shadow": true,
-        "visible": true,
+        "visible": false,
         "center": true
       }
     ],
@@ -31,19 +31,30 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
+    "shortDescription": "Mesh server manager",
+    "longDescription": "Manage SSH servers, deployments, PM2, nginx proxy, and remote files.",
+    "publisher": "Mesh",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      }
+    }
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
-      "endpoints": [],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhCRTdBOUE3NTg2MDkzRTgKUldUb2syQllwNm5uaTFIY3lKd3JGZjM4aXlYd0E4UHUzTkorZzhxWnRhajRtUHg5UGVib1ZDTFIK",
+      "endpoints": [
+        "https://pub-589c5204efa64f9794ce83b5be0d3565.r2.dev/latest.json"
+      ],
       "windows": {
         "installMode": "passive"
       }

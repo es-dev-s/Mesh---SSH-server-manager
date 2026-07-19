@@ -7,9 +7,11 @@ use aws_credential_types::Credentials;
 use aws_sdk_s3::presigning::PresigningConfig;
 use aws_sdk_s3::Client as S3Client;
 use aws_sdk_s3::config::{Builder as S3ConfigBuilder, Region};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::UpdaterExt;
 use url::Url;
+
+const OTA_EVENT: &str = "ota://status";
 
 pub use config::OtaConfig;
 
@@ -51,12 +53,18 @@ pub async fn check_and_install_silent(app: AppHandle) -> Result<(), String> {
 
     let version = update.version.clone();
     log::info!("OTA: downloading and installing {version}");
+    let _ = app.emit(OTA_EVENT, serde_json::json!({
+        "kind": "downloading",
+        "version": version,
+        "message": format!("Downloading Mesh {version}…")
+    }));
+
     update
         .download_and_install(
             |chunk, total| {
                 if let Some(total) = total {
                     let pct = (chunk as f64 / total as f64 * 100.0) as u32;
-                    if pct % 25 == 0 {
+                    if pct % 10 == 0 {
                         log::info!("OTA: download {pct}%");
                     }
                 }
@@ -65,7 +73,15 @@ pub async fn check_and_install_silent(app: AppHandle) -> Result<(), String> {
         )
         .await
         .map_err(|error| error.to_string())?;
-    log::info!("OTA: installed {version} — restarting");
+
+    log::info!("OTA: installed {version} — notifying then restarting in 4s");
+    let _ = app.emit(OTA_EVENT, serde_json::json!({
+        "kind": "restarting",
+        "version": version,
+        "message": format!("Mesh {version} installed — restarting in a moment…")
+    }));
+    // Brief delay so the frontend toast renders before the process exits.
+    tokio::time::sleep(Duration::from_secs(4)).await;
     app.restart();
 }
 
@@ -134,6 +150,11 @@ async fn resolve_presigned_manifest_url(config: &OtaConfig) -> Result<String, St
 }
 
 pub fn spawn_ota_loop(app: AppHandle) {
+    if cfg!(debug_assertions) {
+        log::info!("OTA: skipped in dev/debug builds (use a release build to test updates)");
+        return;
+    }
+
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(STARTUP_DELAY).await;
 

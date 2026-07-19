@@ -1,0 +1,26 @@
+LINE: 671
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\deploy.rs
+
+=== OLD ===
+fn slug_from_repo(url: &str) -> String {
+    let trimmed = url.trim_end_matches('/').trim_end_matches(".git");
+    let segment = trimmed.rsplit('/').next().unwrap_or("app");
+    validate_app_name(segment).unwrap_or_else(|_| "app".into())
+}
+
+=== NEW ===
+fn slug_from_repo(url: &str) -> String {
+    let trimmed = url.trim_end_matches('/').trim_end_matches(".git");
+    let segment = trimmed.rsplit('/').next().unwrap_or("app");
+    validate_app_name(segment).unwrap_or_else(|_| "app".into())
+}
+
+fn slug_from_label(label: &str) -> String {
+    let segment = std::path::Path::new(label.trim())
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or(label.trim());
+    validate_app_name(segment).unwrap_or_else(|_| "app".into())
+}
+

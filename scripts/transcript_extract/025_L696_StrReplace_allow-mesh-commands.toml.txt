@@ -1,0 +1,20 @@
+LINE: 696
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\permissions\allow-mesh-commands.toml
+
+=== OLD ===
+  "list_deployments",
+  "run_deploy",
+  "read_deploy_env",
+  "pull_deploy",
+
+=== NEW ===
+  "list_deployments",
+  "run_deploy",
+  "run_deploy_from_local",
+  "run_deploy_from_server_path",
+  "read_deploy_env",
+  "read_deploy_commands",
+  "save_deploy_commands",
+  "pull_deploy",
+

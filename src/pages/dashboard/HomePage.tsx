@@ -1,5 +1,5 @@
 import { useSshStore } from "../../hooks/useSshMonitor";
-import { ConnectionStatusBadge } from "./ConnectionStatusBadge";
+import { PageHeader } from "../../components/ui/PageHeader";
 import { DashboardPlaceholder, DeviceDashboard } from "./DeviceDashboard";
 
 export function HomePage() {
@@ -8,17 +8,16 @@ export function HomePage() {
   const isLive = snapshot.state === "connected";
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto px-6 py-5">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-[20px] font-semibold tracking-tight text-[#f8f9fa]">
-          {snapshot.name}
-        </h2>
-        <ConnectionStatusBadge state={snapshot.state} />
-      </div>
+    <div className="flex h-full flex-col overflow-y-auto px-6 py-6">
+      <PageHeader
+        title={snapshot.name}
+        subtitle={`${snapshot.user}@${snapshot.host}:${snapshot.port}`}
+        connectionState={snapshot.state}
+      />
 
-      <div className="mt-5 min-h-0 flex-1">
+      <div className="mt-6 min-h-0 flex-1">
         {hasMetrics ? (
-          <div className="space-y-3">
+          <div className="space-y-5">
             {!isLive && (
               <p className="text-[12px] text-neutral-500">
                 Showing last known metrics while the session recovers…

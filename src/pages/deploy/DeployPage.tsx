@@ -1,87 +1,293 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
-  BookOpen,
-  CheckCircle2,
-  ExternalLink,
-  Globe,
+  Folder,
+  FolderInput,
+  GitBranch,
+  HardDrive,
   Loader2,
   RefreshCw,
   Rocket,
-  Server,
-  Terminal,
-  Trash2,
-  Download,
-  XCircle,
+  Upload,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { loadStoreValue, saveStoreValue, STORE_KEYS } from "../../lib/persistence";
-import { ConnectionStatusBadge } from "../dashboard/ConnectionStatusBadge";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FolderPickerDialog } from "../../components/ui/FolderPickerDialog";
+import { Modal } from "../../components/ui/Modal";
 import { useSshStore } from "../../hooks/useSshMonitor";
-import { useNavigationStore } from "../../stores/useNavigationStore";
-import { useServerTabsStore } from "../../stores/useServerTabsStore";
-import type { DeployResult } from "../../types/deploy";
-import { getPageMeta } from "../page-config";
+import { loadStoreValue, saveStoreValue, STORE_KEYS } from "../../lib/persistence";
+import type {
+  DeployCanvasLayout,
+  DeployCanvasProject,
+  DeployDraft,
+  DeployPanelTab,
+  DeployResult,
+  DeployRuntimeStatus,
+  DeploySelection,
+  DeploySourceType,
+} from "../../types/deploy";
 import {
-  pullDeployRequest,
-  readDeployEnvRequest,
-  removeDeploymentRequest,
-  runDeployRequest,
-  useDeployOverview,
-} from "./useDeployOverview";
-import {
-  EnvVarEditor,
-  parseEnvContent,
-  serializeEnvRows,
-  type EnvVarRow,
-} from "./EnvVarEditor";
+  deployRuntimeStatus,
+  deployRuntimeStatusDotClass,
+  deployRuntimeStatusLabel,
+  normalizeDeployDrafts,
+  resolveDeploymentEntry,
+} from "../../types/deploy";
+import { DeployProjectPanel } from "./DeployProjectPanel";
+import { useDeployLog } from "./useDeployLog";
+import { useDeployOverview } from "./useDeployOverview";
+import { useDeployUploadProgress } from "./useDeployUploadProgress";
 
-function cardClassName() {
-  return "overflow-hidden rounded-2xl border border-white/[0.06] bg-[#1c1c1e]/60 shadow-[0_4px_24px_rgba(0,0,0,0.15)] backdrop-blur-md";
+type ContextMenuState = {
+  x: number;
+  y: number;
+  canvasX: number;
+  canvasY: number;
+};
+
+const CARD_WIDTH = 210;
+const PANEL_MIN = 360;
+const PANEL_DEFAULT = 440;
+const PANEL_MAX_RATIO = 0.82;
+const CANVAS_PADDING = 16;
+
+function isUuid(value: string) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+    value,
+  );
+}
+
+function migrateProjectsFromLayout(saved: DeployCanvasLayout): DeployCanvasProject[] {
+  if (saved.projects?.length) return saved.projects;
+
+  const draftIds = new Set((saved.drafts ?? []).map((draft) => draft.id));
+  return Object.keys(saved.positions ?? {})
+    .filter((id) => !draftIds.has(id) && !isUuid(id))
+    .map((appName) => ({
+      appName,
+      sourceType: "github" as DeploySourceType,
+      sourceLabel: appName,
+    }));
+}
+
+function clampPanelWidth(width: number, layoutWidth: number) {
+  const max = layoutWidth * PANEL_MAX_RATIO;
+  return Math.max(PANEL_MIN, Math.min(max, width));
+}
+
+function maxCardX(canvasWidth: number) {
+  return Math.max(CANVAS_PADDING, canvasWidth - CARD_WIDTH - CANVAS_PADDING);
+}
+
+function pushCards(
+  ids: string[],
+  positions: Record<string, { x: number; y: number }>,
+  fallback: (id: string) => { x: number; y: number },
+  canvasWidth: number,
+) {
+  const limit = maxCardX(canvasWidth);
+  let changed = false;
+  const next = { ...positions };
+  for (const id of ids) {
+    const current = next[id] ?? fallback(id);
+    if (current.x > limit) {
+      next[id] = { x: limit, y: current.y };
+      changed = true;
+    }
+  }
+  return changed ? next : positions;
+}
+
+function PanelResizeHandle({
+  active,
+  onStart,
+}: {
+  active: boolean;
+  onStart: (event: React.MouseEvent) => void;
+}) {
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize deploy panel"
+      onMouseDown={onStart}
+      className="group relative z-20 flex w-0 shrink-0 cursor-col-resize items-stretch justify-center"
+    >
+      <span className="absolute inset-y-0 -left-[5px] w-[10px]" aria-hidden />
+      <span
+        className={[
+          "w-px transition-colors duration-150",
+          active
+            ? "bg-sky-400/70 shadow-[0_0_12px_rgba(56,189,248,0.35)]"
+            : "bg-white/[0.08] group-hover:bg-white/20",
+        ].join(" ")}
+      />
+    </div>
+  );
+}
+
+function sourceIcon(sourceType: DeploySourceType) {
+  switch (sourceType) {
+    case "github":
+      return GitBranch;
+    case "local":
+      return HardDrive;
+    case "external":
+      return Upload;
+    case "server":
+      return Folder;
+  }
+}
+
+function sourceColor(sourceType: DeploySourceType) {
+  switch (sourceType) {
+    case "github":
+      return "text-neutral-200 bg-white/[0.06]";
+    case "local":
+      return "text-sky-300 bg-sky-500/10";
+    case "external":
+      return "text-violet-300 bg-violet-500/10";
+    case "server":
+      return "text-amber-300 bg-amber-500/10";
+  }
+}
+
+function DeployNode({
+  title,
+  subtitle,
+  sourceType,
+  selected,
+  runtimeStatus,
+  draft,
+  position,
+  onSelect,
+  onMouseDown,
+}: {
+  title: string;
+  subtitle: string;
+  sourceType: DeploySourceType;
+  selected: boolean;
+  runtimeStatus?: DeployRuntimeStatus;
+  draft?: boolean;
+  position: { x: number; y: number };
+  onSelect: () => void;
+  onMouseDown: (event: React.MouseEvent) => void;
+}) {
+  const Icon = sourceIcon(sourceType);
+
+  return (
+    <button
+      type="button"
+      style={{ left: position.x, top: position.y }}
+      onMouseDown={onMouseDown}
+      onClick={(event) => {
+        event.stopPropagation();
+        onSelect();
+      }}
+      className={[
+        "absolute w-[210px] cursor-grab rounded-2xl border px-3.5 py-3 text-left transition-shadow active:cursor-grabbing",
+        selected
+          ? "border-sky-400/40 bg-[#141c24]/90 shadow-[0_0_32px_rgba(56,189,248,0.12)]"
+          : "border-white/[0.08] bg-[#1c1c1e]/90 hover:border-white/[0.14]",
+      ].join(" ")}
+    >
+      <div className="flex items-center gap-2.5">
+        <span
+          className={[
+            "inline-flex h-8 w-8 items-center justify-center rounded-lg ring-1 ring-white/[0.06]",
+            sourceColor(sourceType),
+          ].join(" ")}
+        >
+          <Icon className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[13px] font-semibold text-white">{title}</p>
+          <p className="truncate text-[10px] text-neutral-500">{subtitle}</p>
+        </div>
+        {draft ? (
+          <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-neutral-400">
+            Draft
+          </span>
+        ) : runtimeStatus ? (
+          <span
+            title={deployRuntimeStatusLabel(runtimeStatus)}
+            className={[
+              "h-1.5 w-1.5 shrink-0 rounded-full",
+              deployRuntimeStatusDotClass(runtimeStatus),
+            ].join(" ")}
+          />
+        ) : null}
+      </div>
+    </button>
+  );
+}
+
+function createDraft(
+  sourceType: DeploySourceType,
+  canvasX: number,
+  canvasY: number,
+  partial?: Partial<DeployDraft>,
+): DeployDraft {
+  return {
+    id: crypto.randomUUID(),
+    canvasX,
+    canvasY,
+    sourceType,
+    appName: partial?.appName ?? "",
+    repoUrl: partial?.repoUrl ?? "",
+    localPath: partial?.localPath ?? "",
+    serverPath: partial?.serverPath ?? "",
+    projectRoot: partial?.projectRoot ?? "",
+    installCommand: partial?.installCommand ?? "",
+    buildCommand: partial?.buildCommand ?? "",
+    startCommand: partial?.startCommand ?? "",
+    envRows: partial?.envRows ?? [
+      { id: crypto.randomUUID(), key: "PORT", value: "8080" },
+    ],
+  };
 }
 
 export function DeployPage() {
-  const meta = getPageMeta("deploy");
-  const snapshot = useSshStore((state) => state.snapshot);
-  const setPage = useNavigationStore((state) => state.setPage);
-  const addTab = useServerTabsStore((state) => state.addTab);
   const { overview, loading, error, refresh, isConnected } = useDeployOverview();
+  const pm2Processes = useSshStore((state) => state.snapshot.pm2?.processes ?? null);
 
-  const [repoUrl, setRepoUrl] = useState("");
-  const [appName, setAppName] = useState("");
-  const [buildCommand, setBuildCommand] = useState("");
-  const [startCommand, setStartCommand] = useState("");
-  const [envRows, setEnvRows] = useState<EnvVarRow[]>([
-    { id: crypto.randomUUID(), key: "DATABASE_URL", value: "" },
-    { id: crypto.randomUUID(), key: "JWT_SECRET", value: "" },
-    { id: crypto.randomUUID(), key: "PORT", value: "8080" },
-  ]);
-  const formHydrated = useRef(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [result, setResult] = useState<DeployResult | null>(null);
-  const [pullingApp, setPullingApp] = useState<string | null>(null);
-  const [removingApp, setRemovingApp] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const hydrated = useRef(false);
+
+  const [drafts, setDrafts] = useState<DeployDraft[]>([]);
+  const [projects, setProjects] = useState<DeployCanvasProject[]>([]);
+  const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [panelWidth, setPanelWidth] = useState(PANEL_DEFAULT);
+  const [panelTabs, setPanelTabs] = useState<Record<string, DeployPanelTab>>({});
+  const [resizingPanel, setResizingPanel] = useState(false);
+  const [dragging, setDragging] = useState<{ id: string; offsetX: number; offsetY: number } | null>(
+    null,
+  );
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [externalModal, setExternalModal] = useState<{ x: number; y: number } | null>(null);
+  const [externalPath, setExternalPath] = useState("");
+  const [serverPicker, setServerPicker] = useState<{ x: number; y: number } | null>(null);
+  const [remoteHome, setRemoteHome] = useState("/home");
+  const [deployActive, setDeployActive] = useState(false);
+
+  const { lines: deployLogLines, clear: clearDeployLog } = useDeployLog(deployActive);
+  const { progress: uploadProgress, clear: clearUploadProgress } = useDeployUploadProgress(deployActive);
 
   useEffect(() => {
     let cancelled = false;
-    void loadStoreValue<{
-      repoUrl?: string;
-      appName?: string;
-      buildCommand?: string;
-      startCommand?: string;
-      envRows?: EnvVarRow[];
-    }>(STORE_KEYS.deployForm).then((saved) => {
-      if (cancelled || !saved) {
-        formHydrated.current = true;
+    void loadStoreValue<DeployCanvasLayout>(STORE_KEYS.deployCanvas).then((saved) => {
+      if (cancelled) {
+        hydrated.current = true;
         return;
       }
-      if (saved.repoUrl) setRepoUrl(saved.repoUrl);
-      if (saved.appName) setAppName(saved.appName);
-      if (saved.buildCommand) setBuildCommand(saved.buildCommand);
-      if (saved.startCommand) setStartCommand(saved.startCommand);
-      if (saved.envRows?.length) setEnvRows(saved.envRows);
-      formHydrated.current = true;
+      if (saved?.drafts) setDrafts(normalizeDeployDrafts(saved.drafts));
+      if (saved?.positions) setPositions(saved.positions);
+      if (saved) setProjects(migrateProjectsFromLayout(saved));
+      if (saved?.panelWidth && saved.panelWidth >= PANEL_MIN) setPanelWidth(saved.panelWidth);
+      if (saved?.selectedId) setSelectedId(saved.selectedId);
+      if (saved?.panelTabs) setPanelTabs(saved.panelTabs);
+      hydrated.current = true;
     });
     return () => {
       cancelled = true;
@@ -89,445 +295,615 @@ export function DeployPage() {
   }, []);
 
   useEffect(() => {
-    if (!formHydrated.current) return;
+    if (!hydrated.current) return;
     const timer = window.setTimeout(() => {
-      void saveStoreValue(STORE_KEYS.deployForm, {
-        repoUrl,
-        appName,
-        buildCommand,
-        startCommand,
-        envRows,
-      });
-    }, 500);
+      void saveStoreValue(STORE_KEYS.deployCanvas, {
+        drafts,
+        projects,
+        positions,
+        panelWidth,
+        selectedId,
+        panelTabs,
+      } satisfies DeployCanvasLayout);
+    }, 350);
     return () => window.clearTimeout(timer);
-  }, [repoUrl, appName, buildCommand, startCommand, envRows]);
+  }, [drafts, projects, positions, panelWidth, selectedId, panelTabs]);
 
-  async function loadDeploymentEnv(name: string) {
-    try {
-      const content = await readDeployEnvRequest(name);
-      if (content.trim()) {
-        setEnvRows(parseEnvContent(content));
-      }
-      setAppName(name);
-    } catch {
-      setAppName(name);
+  useEffect(() => {
+    const layout = layoutRef.current;
+    if (!layout) return;
+    const observer = new ResizeObserver(() => {
+      setPanelWidth((current) => clampPanelWidth(current, layout.clientWidth));
+    });
+    observer.observe(layout);
+    return () => observer.disconnect();
+  }, [isConnected]);
+
+  const projectIds = useMemo(() => projects.map((project) => project.appName), [projects]);
+
+  useEffect(() => {
+    if (!selectedId || !canvasRef.current) return;
+    const canvasWidth = canvasRef.current.clientWidth;
+    setPositions((current) =>
+      pushCards(
+        [selectedId, ...projectIds, ...drafts.map((draft) => draft.id)],
+        current,
+        (id) => {
+          const draft = drafts.find((item) => item.id === id);
+          if (draft) return { x: draft.canvasX, y: draft.canvasY };
+          const saved = current[id];
+          if (saved) return saved;
+          const index = projectIds.indexOf(id);
+          return { x: 40 + (index % 4) * 230, y: 40 + Math.floor(index / 4) * 120 };
+        },
+        canvasWidth,
+      ),
+    );
+  }, [panelWidth, selectedId, projectIds, drafts]);
+
+  useEffect(() => {
+    if (!dragging) return;
+
+    const onMove = (event: MouseEvent) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const maxX = maxCardX(rect.width);
+      const x = Math.max(
+        CANVAS_PADDING,
+        Math.min(event.clientX - rect.left - dragging.offsetX, maxX),
+      );
+      const y = Math.max(
+        CANVAS_PADDING,
+        Math.min(event.clientY - rect.top - dragging.offsetY, rect.height - 88),
+      );
+      setPositions((current) => ({ ...current, [dragging.id]: { x, y } }));
+    };
+
+    const onUp = () => setDragging(null);
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [dragging]);
+
+  useEffect(() => {
+    if (!resizingPanel) return;
+
+    const onMove = (event: MouseEvent) => {
+      const layout = layoutRef.current;
+      const canvas = canvasRef.current;
+      if (!layout || !canvas) return;
+      const layoutRect = layout.getBoundingClientRect();
+      const nextWidth = clampPanelWidth(layoutRect.right - event.clientX, layoutRect.width);
+      setPanelWidth(nextWidth);
+      const ids = [...projectIds, ...drafts.map((draft) => draft.id)];
+      setPositions((current) =>
+        pushCards(
+          ids,
+          current,
+          (id) => current[id] ?? { x: CANVAS_PADDING, y: CANVAS_PADDING },
+          canvas.clientWidth,
+        ),
+      );
+    };
+
+    const onUp = () => setResizingPanel(false);
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+  }, [resizingPanel, projectIds, drafts]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = (event: MouseEvent) => {
+      const target = event.target as HTMLElement;
+      if (target.closest("[data-deploy-context-menu]")) return;
+      setContextMenu(null);
+    };
+    window.addEventListener("mousedown", close);
+    return () => window.removeEventListener("mousedown", close);
+  }, [contextMenu]);
+
+  const selection: DeploySelection | null = useMemo(() => {
+    if (!selectedId) return null;
+    const draft = drafts.find((item) => item.id === selectedId);
+    if (draft) return { kind: "draft", draft };
+    const project = projects.find((item) => item.appName === selectedId);
+    if (project) {
+      return {
+        kind: "deployment",
+        project,
+        entry: resolveDeploymentEntry(project, overview, pm2Processes),
+      };
     }
-  }
+    return null;
+  }, [selectedId, drafts, projects, overview, pm2Processes]);
 
-  async function handleDeploy(event: React.FormEvent) {
-    event.preventDefault();
-    setSubmitError(null);
-    setResult(null);
+  const activePanelTab: DeployPanelTab = selectedId
+    ? (panelTabs[selectedId] ?? "config")
+    : "config";
 
-    if (!repoUrl.trim()) {
-      setSubmitError("Enter a GitHub repository URL.");
-      return;
-    }
+  const handleDraftChange = useCallback((draft: DeployDraft) => {
+    setDrafts((current) => current.map((item) => (item.id === draft.id ? draft : item)));
+  }, []);
 
-    setSubmitting(true);
-    try {
-      const deployed = await runDeployRequest({
-        repoUrl: repoUrl.trim(),
-        buildCommand: buildCommand.trim() || undefined,
-        startCommand: startCommand.trim(),
-        appName: appName.trim() || undefined,
-        envContent: serializeEnvRows(envRows) || undefined,
+  const setActivePanelTab = useCallback(
+    (tab: DeployPanelTab) => {
+      setPanelTabs((current) => {
+        if (!selectedId) return current;
+        return { ...current, [selectedId]: tab };
       });
-      setResult(deployed);
-      await refresh();
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSubmitting(false);
-    }
+    },
+    [selectedId],
+  );
+
+  function getPosition(id: string, fallback: { x: number; y: number }) {
+    return positions[id] ?? fallback;
   }
 
-  async function handlePull(appName: string) {
-    setActionError(null);
-    setResult(null);
-    setPullingApp(appName);
-    try {
-      const pulled = await pullDeployRequest(appName);
-      setResult(pulled);
-      await refresh();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPullingApp(null);
-    }
+  function beginDrag(event: React.MouseEvent, id: string, position: { x: number; y: number }) {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    setDragging({
+      id,
+      offsetX: event.clientX - rect.left - position.x,
+      offsetY: event.clientY - rect.top - position.y,
+    });
+    setSelectedId(id);
   }
 
-  async function handleRemove(appName: string) {
-    if (
-      !window.confirm(
-        `Remove deployment "${appName}"? This stops PM2 and deletes ~/mesh-deployments/${appName}.`,
-      )
-    ) {
-      return;
-    }
-
-    setActionError(null);
-    setRemovingApp(appName);
-    try {
-      await removeDeploymentRequest(appName);
-      if (result?.appName === appName) {
-        setResult(null);
-      }
-      await refresh();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setRemovingApp(null);
-    }
+  function addDraft(draft: DeployDraft) {
+    setDrafts((current) => [...current, draft]);
+    setPositions((current) => ({
+      ...current,
+      [draft.id]: { x: draft.canvasX, y: draft.canvasY },
+    }));
+    setSelectedId(draft.id);
   }
 
-  function openPm2Logs(name: string) {
-    setPage("server");
-    addTab({
-      type: "terminal",
-      id: `deploy-logs-${name}-${Date.now()}`,
-      title: `PM2 ${name}`,
-      startupCommand: `pm2 logs '${name.replace(/'/g, `'\\''`)}' --lines 80\n`,
+  function handleCanvasContextMenu(event: React.MouseEvent) {
+    if ((event.target as HTMLElement).closest("[data-deploy-node]")) return;
+    event.preventDefault();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    setContextMenu({
+      x: event.clientX,
+      y: event.clientY,
+      canvasX: event.clientX - rect.left,
+      canvasY: event.clientY - rect.top,
     });
   }
 
-  function goToProxy(subdomain: string) {
-    setPage("proxy");
-    void subdomain;
+  async function pickLocalFolder(sourceType: "local" | "external", canvasX: number, canvasY: number) {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: sourceType === "local" ? "Choose local project folder" : "Choose external codebase folder",
+    });
+    if (!selected || typeof selected !== "string") return;
+    const name = selected.split(/[/\\]/).pop() ?? "app";
+    addDraft(
+      createDraft(sourceType, canvasX, canvasY, {
+        appName: name,
+        localPath: selected,
+      }),
+    );
+  }
+
+  function openCreate(sourceType: DeploySourceType) {
+    if (!contextMenu) return;
+    const { canvasX, canvasY } = contextMenu;
+    setContextMenu(null);
+
+    if (sourceType === "github") {
+      addDraft(createDraft("github", canvasX, canvasY));
+      return;
+    }
+    if (sourceType === "local") {
+      void pickLocalFolder("local", canvasX, canvasY);
+      return;
+    }
+    if (sourceType === "external") {
+      setExternalModal({ x: canvasX, y: canvasY });
+      setExternalPath("");
+      return;
+    }
+    if (sourceType === "server") {
+      void (async () => {
+        try {
+          const home = await invoke<string>("get_remote_home");
+          setRemoteHome(home || "/home");
+        } catch {
+          setRemoteHome("/home");
+        }
+        setServerPicker({ x: canvasX, y: canvasY });
+      })();
+    }
+  }
+
+  const handleDeployComplete = useCallback(
+    async (
+      result: DeployResult,
+      context?: { draftId: string; project: DeployCanvasProject },
+    ) => {
+      clearUploadProgress();
+
+      if (context?.draftId && result.success) {
+        const { draftId, project } = context;
+        setPositions((current) => {
+          const pos = current[draftId];
+          if (!pos) return current;
+          const next = { ...current, [project.appName]: pos };
+          delete next[draftId];
+          return next;
+        });
+        setPanelTabs((current) => {
+          const savedTab = current[draftId];
+          if (!savedTab) return current;
+          const next = { ...current, [project.appName]: savedTab };
+          delete next[draftId];
+          return next;
+        });
+        setDrafts((current) => current.filter((item) => item.id !== draftId));
+        setProjects((current) => {
+          const filtered = current.filter((item) => item.appName !== project.appName);
+          return [...filtered, project];
+        });
+        setSelectedId(project.appName);
+      } else if (result.success && result.appName) {
+        setSelectedId(result.appName);
+      }
+
+      await refresh();
+    },
+    [refresh, clearUploadProgress],
+  );
+
+  function handleDeployStart() {
+    setDeployActive(true);
+    clearDeployLog();
+    clearUploadProgress();
+  }
+
+  function handleDeployFinish() {
+    setDeployActive(false);
   }
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto px-6 py-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-[20px] font-semibold tracking-tight text-[#f8f9fa]">
-          {meta.title}
-        </h2>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void refresh()}
-            disabled={loading || !isConnected}
-            className="inline-flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 text-[12px] font-semibold text-neutral-200 hover:bg-white/[0.08] disabled:opacity-50"
-          >
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-            Refresh
-          </button>
-          <ConnectionStatusBadge state={snapshot.state} />
+    <div className="flex h-full flex-col overflow-hidden px-6 py-6">
+      {!isConnected ? (
+        <div className="flex flex-1 items-center justify-center rounded-2xl border border-dashed border-white/[0.08] bg-white/[0.02] px-6 py-12 text-center">
+          <div>
+            <Rocket className="mx-auto h-8 w-8 text-neutral-600" />
+            <p className="mt-3 text-[13px] font-medium text-neutral-300">
+              Connect to a server in Settings
+            </p>
+            <p className="mt-1 text-[12px] text-neutral-500">
+              Clone, upload, or run apps with PM2 on your server.
+            </p>
+          </div>
         </div>
-      </div>
-
-      {actionError && (
-        <div className="mt-4 rounded-xl border border-red-500/20 bg-red-500/[0.08] px-4 py-3 text-[13px] text-red-200">
-          {actionError}
-        </div>
-      )}
-
-      {error && (
-        <div className="mt-4 rounded-xl border border-red-500/20 bg-red-500/[0.08] px-4 py-3 text-[13px] text-red-200">
-          {error}
-        </div>
-      )}
-
-      {!isConnected && (
-        <div className="mt-4 rounded-xl border border-dashed border-white/[0.08] bg-white/[0.02] px-4 py-6 text-center text-[13px] text-neutral-400">
-          Waiting for SSH connection…
-        </div>
-      )}
-
-      {isConnected && (
-        <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
-          <section className={cardClassName()}>
-            <div className="border-b border-white/[0.06] px-5 py-3">
-              <p className="text-[13px] font-semibold text-white">Deploy from GitHub</p>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col gap-4">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] pb-4">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-neutral-500">
+                Deploy workspace
+              </p>
+              <div className="mt-1 flex items-baseline gap-2">
+                <p className="text-[22px] font-semibold tabular-nums leading-none text-white">
+                  {projects.length + drafts.length}
+                </p>
+                <p className="text-[11px] text-neutral-500">projects on canvas</p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] px-3 py-1.5 text-[12px] font-medium text-neutral-300 hover:bg-white/[0.04] disabled:opacity-50"
+            >
+              <RefreshCw className={["h-3.5 w-3.5", loading ? "animate-spin" : ""].join(" ")} />
+              Refresh
+            </button>
+          </div>
 
-            <form className="space-y-4 px-5 py-5" onSubmit={(e) => void handleDeploy(e)}>
-              <label className="block">
-                <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-                  GitHub repository
-                </span>
-                <input
-                  value={repoUrl}
-                  onChange={(e) => setRepoUrl(e.target.value)}
-                  placeholder="https://github.com/org/my-app.git"
-                  className="mt-1.5 w-full rounded-xl border border-white/[0.08] bg-[#0c0c0d] px-3 py-2.5 text-[13px] text-white outline-none focus:border-white/[0.16]"
-                />
-              </label>
+          {error ? (
+            <p className="rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-[12px] text-red-300">
+              {error}
+            </p>
+          ) : null}
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                <label className="block">
-                  <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-                    App name (optional)
-                  </span>
-                  <input
-                    value={appName}
-                    onChange={(e) => setAppName(e.target.value)}
-                    placeholder="my-app"
-                    className="mt-1.5 w-full rounded-xl border border-white/[0.08] bg-[#0c0c0d] px-3 py-2.5 text-[13px] text-white outline-none focus:border-white/[0.16]"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-                    Build command (optional)
-                  </span>
-                  <input
-                    value={buildCommand}
-                    onChange={(e) => setBuildCommand(e.target.value)}
-                    placeholder="go build -o travio ."
-                    className="mt-1.5 w-full rounded-xl border border-white/[0.08] bg-[#0c0c0d] px-3 py-2.5 font-mono text-[12px] text-white outline-none focus:border-white/[0.16]"
-                  />
-                </label>
-              </div>
-
-              <label className="block">
-                <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-                  Start / run command (optional)
-                </span>
-                <input
-                  value={startCommand}
-                  onChange={(e) => setStartCommand(e.target.value)}
-                  placeholder="./travio"
-                  className="mt-1.5 w-full rounded-xl border border-white/[0.08] bg-[#0c0c0d] px-3 py-2.5 font-mono text-[12px] text-white outline-none focus:border-white/[0.16]"
-                />
-              </label>
-
-              <div>
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-                    Environment variables
-                  </span>
-                  <span className="text-[10px] text-neutral-500">
-                    Saved with this deployment on the server
-                  </span>
-                </div>
-                <EnvVarEditor rows={envRows} onChange={setEnvRows} />
-                <p className="mt-2 text-[11px] text-neutral-500">
-                  Required for apps like Travio (DATABASE_URL, JWT_SECRET, PORT). Stored as{" "}
-                  <span className="font-mono">.env</span> and restored on pull/redeploy.
-                </p>
-              </div>
-
-              {submitError && (
-                <div className="rounded-xl border border-red-500/20 bg-red-500/[0.08] px-3 py-2 text-[12px] text-red-200">
-                  {submitError}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-[13px] font-semibold text-black hover:bg-neutral-200 disabled:opacity-50"
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/[0.06] bg-[#0d0d0f]">
+            <div ref={layoutRef} className="flex min-h-0 flex-1">
+              <div
+                ref={canvasRef}
+                className="relative min-h-[360px] min-w-0 flex-1 overflow-hidden"
+                onContextMenu={handleCanvasContextMenu}
+                onClick={() => setSelectedId(null)}
               >
-                {submitting ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Rocket className="h-4 w-4" />
-                )}
-                Deploy to server
-              </button>
-            </form>
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute inset-0 opacity-40"
+                  style={{
+                    backgroundImage:
+                      "radial-gradient(circle at 1px 1px, rgba(255,255,255,0.07) 1px, transparent 0)",
+                    backgroundSize: "20px 20px",
+                  }}
+                />
 
-            {result && (
-              <div className="border-t border-white/[0.06] px-5 py-5">
-                <div className="flex items-start gap-2">
-                  {result.success ? (
-                    <CheckCircle2 className="mt-0.5 h-5 w-5 text-emerald-400" />
-                  ) : (
-                    <XCircle className="mt-0.5 h-5 w-5 text-red-400" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[14px] font-semibold text-white">{result.message}</p>
-                    {result.localUrl && (
-                      <div className="mt-2 flex flex-wrap items-center gap-2">
-                        <code className="rounded-lg bg-black/30 px-2 py-1 font-mono text-[12px] text-sky-300">
-                          {result.localUrl}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => void openUrl(result.localUrl!)}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-300 hover:underline"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          Open
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => goToProxy(result.appName)}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-300 hover:underline"
-                        >
-                          <Globe className="h-3.5 w-3.5" />
-                          Add domain in Proxy
-                        </button>
-                      </div>
-                    )}
-                    <ul className="mt-3 space-y-1.5">
-                      {result.steps.map((step) => (
-                        <li
-                          key={`${step.label}-${step.detail}`}
-                          className="flex items-start gap-2 text-[12px]"
-                        >
-                          {step.success ? (
-                            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                          ) : (
-                            <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
-                          )}
-                          <span className="text-neutral-300">
-                            <span className="font-semibold text-white">{step.label}</span> —{" "}
-                            {step.detail}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                    <button
-                      type="button"
-                      onClick={() => openPm2Logs(result.pm2Name)}
-                      className="mt-3 inline-flex items-center gap-2 rounded-lg border border-white/[0.08] px-3 py-1.5 text-[11px] font-semibold text-neutral-200 hover:bg-white/[0.06]"
-                    >
-                      <Terminal className="h-3.5 w-3.5" />
-                      View PM2 logs
-                    </button>
+                {loading && !overview ? (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <div className="flex items-center gap-2 text-[12px] text-neutral-400">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Loading deployments…
+                    </div>
                   </div>
-                </div>
-              </div>
-            )}
-          </section>
+                ) : null}
 
-          <div className="space-y-6">
-            <section className={cardClassName()}>
-              <div className="flex items-center gap-2 border-b border-white/[0.06] px-5 py-4">
-                <BookOpen className="h-4 w-4 text-neutral-400" />
-                <p className="text-[13px] font-semibold text-white">PM2 deploy guide</p>
-              </div>
-              <div className="space-y-4 px-5 py-4 text-[12px] leading-relaxed text-neutral-400">
-                <div>
-                  <p className="font-semibold text-neutral-200">1. Deploy here</p>
-                  <p className="mt-1">
-                    Mesh clones to <span className="font-mono text-neutral-300">~/mesh-deployments/</span>,
-                    runs your build (if set), and starts the app with PM2 as{" "}
-                    <span className="font-mono text-neutral-300">mesh-your-app</span>.
-                  </p>
-                </div>
-                <div>
-                  <p className="font-semibold text-neutral-200">2. Verify it is live</p>
-                  <p className="mt-1">
-                    Open the local URL (server IP + detected port). Use Server → PM2 logs if the port
-                    is not detected yet.
-                  </p>
-                </div>
-                <div>
-                  <p className="font-semibold text-neutral-200">3. Manual PM2 (SSH)</p>
-                  <pre className="mt-2 overflow-x-auto rounded-lg bg-black/30 p-3 font-mono text-[10px] text-neutral-300">
-{`cd ~/mesh-deployments/my-app
-npm install && npm run build
-pm2 start npm --name mesh-my-app -- start
-pm2 save
-pm2 logs mesh-my-app`}
-                  </pre>
-                </div>
-                <div>
-                  <p className="font-semibold text-neutral-200">4. Public domain</p>
-                  <p className="mt-1">
-                    Go to <button type="button" onClick={() => setPage("proxy")} className="font-semibold text-sky-300 hover:underline">Proxy</button> — add a subdomain on salesradar.live, Cloudflare A record, append nginx block.
-                  </p>
-                </div>
-              </div>
-            </section>
+                {drafts.map((draft) => {
+                  const position = getPosition(draft.id, { x: draft.canvasX, y: draft.canvasY });
+                  return (
+                    <div key={draft.id} data-deploy-node>
+                      <DeployNode
+                        title={draft.appName || "New deployment"}
+                        subtitle={
+                          draft.sourceType === "github"
+                            ? "GitHub"
+                            : draft.sourceType === "server"
+                              ? "Server folder"
+                              : draft.sourceType === "external"
+                                ? "External upload"
+                                : "Local upload"
+                        }
+                        sourceType={draft.sourceType}
+                        selected={selectedId === draft.id}
+                        draft
+                        position={position}
+                        onSelect={() => setSelectedId(draft.id)}
+                        onMouseDown={(event) => beginDrag(event, draft.id, position)}
+                      />
+                    </div>
+                  );
+                })}
 
-            <section className={cardClassName()}>
-              <div className="flex items-center gap-2 border-b border-white/[0.06] px-5 py-4">
-                <Server className="h-4 w-4 text-neutral-400" />
-                <p className="text-[13px] font-semibold text-white">
-                  Deployments {overview ? `(${overview.deployments.length})` : ""}
-                </p>
-              </div>
-              <div className="px-5 py-4">
-                {!overview || overview.deployments.length === 0 ? (
-                  <p className="text-[12px] text-neutral-500">No deployments yet.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {overview.deployments.map((entry) => (
-                      <div
-                        key={entry.appName}
-                        className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-4 py-3"
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div>
-                            <p className="text-[13px] font-semibold text-white">{entry.appName}</p>
-                            <p className="font-mono text-[10px] text-neutral-500">{entry.pm2Name}</p>
-                          </div>
-                          <span
-                            className={[
-                              "rounded-full px-2 py-0.5 text-[10px] font-semibold",
-                              entry.pm2Status === "online"
-                                ? "bg-emerald-500/10 text-emerald-300"
-                                : "bg-neutral-500/10 text-neutral-400",
-                            ].join(" ")}
-                          >
-                            {entry.pm2Status ?? "unknown"}
-                          </span>
-                        </div>
-                        {entry.localUrl && (
-                          <button
-                            type="button"
-                            onClick={() => void openUrl(entry.localUrl!)}
-                            className="mt-2 font-mono text-[11px] text-sky-300 hover:underline"
-                          >
-                            {entry.localUrl}
-                          </button>
-                        )}
-                        <div className="mt-3 flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void loadDeploymentEnv(entry.appName)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] px-2.5 py-1.5 text-[11px] font-semibold text-neutral-200 hover:bg-white/[0.06]"
-                          >
-                            <BookOpen className="h-3.5 w-3.5" />
-                            Load env
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handlePull(entry.appName)}
-                            disabled={pullingApp === entry.appName}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] px-2.5 py-1.5 text-[11px] font-semibold text-neutral-200 hover:bg-white/[0.06] disabled:opacity-50"
-                          >
-                            {pullingApp === entry.appName ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Download className="h-3.5 w-3.5" />
-                            )}
-                            Pull & redeploy
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openPm2Logs(entry.pm2Name)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] px-2.5 py-1.5 text-[11px] font-semibold text-neutral-200 hover:bg-white/[0.06]"
-                          >
-                            <Terminal className="h-3.5 w-3.5" />
-                            Logs
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleRemove(entry.appName)}
-                            disabled={removingApp === entry.appName}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/20 px-2.5 py-1.5 text-[11px] font-semibold text-red-300 hover:bg-red-500/10 disabled:opacity-50"
-                          >
-                            {removingApp === entry.appName ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Trash2 className="h-3.5 w-3.5" />
-                            )}
-                            Remove
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                {projects.map((project, index) => {
+                  const entry = resolveDeploymentEntry(project, overview, pm2Processes);
+                  const position = getPosition(project.appName, {
+                    x: 40 + (index % 4) * 230,
+                    y: 40 + Math.floor(index / 4) * 120,
+                  });
+                  return (
+                    <div key={project.appName} data-deploy-node>
+                      <DeployNode
+                        title={project.appName}
+                        subtitle={entry.repoUrl ?? entry.sourcePath ?? project.sourceLabel}
+                        sourceType={project.sourceType}
+                        selected={selectedId === project.appName}
+                        runtimeStatus={deployRuntimeStatus(entry.pm2Status)}
+                        position={position}
+                        onSelect={() => setSelectedId(project.appName)}
+                        onMouseDown={(event) => beginDrag(event, project.appName, position)}
+                      />
+                    </div>
+                  );
+                })}
+
+                {!loading && drafts.length === 0 && projects.length === 0 ? (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <div className="text-center">
+                      <p className="text-[13px] font-medium text-neutral-400">Empty workspace</p>
+                      <p className="mt-1 text-[11px] text-neutral-600">
+                        Right-click to add GitHub, local, external, or server deployments
+                      </p>
+                    </div>
                   </div>
-                )}
+                ) : null}
               </div>
-            </section>
+
+              {selection ? (
+                <>
+                  <PanelResizeHandle
+                    active={resizingPanel}
+                    onStart={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setResizingPanel(true);
+                    }}
+                  />
+                  <div
+                    style={{ width: panelWidth }}
+                    className="flex min-h-0 shrink-0 flex-col overflow-hidden border-l border-white/[0.04] bg-[#0d0d0f]/50"
+                  >
+                    <DeployProjectPanel
+                      selection={selection}
+                      selectionId={selectedId!}
+                      serverHost={overview?.serverHost ?? null}
+                      workspaceProjectId={null}
+                      tab={activePanelTab}
+                      onTabChange={setActivePanelTab}
+                      logLines={deployLogLines}
+                      deployActive={deployActive}
+                      uploadProgress={uploadProgress}
+                      onClose={() => setSelectedId(null)}
+                      onDraftChange={handleDraftChange}
+                      onDraftRemove={(id) => {
+                        setDrafts((current) => current.filter((item) => item.id !== id));
+                        setPositions((current) => {
+                          if (!(id in current)) return current;
+                          const next = { ...current };
+                          delete next[id];
+                          return next;
+                        });
+                        setPanelTabs((current) => {
+                          if (!(id in current)) return current;
+                          const next = { ...current };
+                          delete next[id];
+                          return next;
+                        });
+                        if (selectedId === id) setSelectedId(null);
+                      }}
+                      onDeployed={(result) => {
+                        void handleDeployComplete(result);
+                      }}
+                      onDeployComplete={(result, context) => {
+                        void handleDeployComplete(result, context);
+                      }}
+                      onDeployStart={handleDeployStart}
+                      onDeployFinish={handleDeployFinish}
+                      onDeleted={(appName) => {
+                        setProjects((current) =>
+                          current.filter((project) => project.appName !== appName),
+                        );
+                        setPositions((current) => {
+                          if (!(appName in current)) return current;
+                          const next = { ...current };
+                          delete next[appName];
+                          return next;
+                        });
+                        setPanelTabs((current) => {
+                          if (!(appName in current)) return current;
+                          const next = { ...current };
+                          delete next[appName];
+                          return next;
+                        });
+                        if (selectedId === appName) setSelectedId(null);
+                        void refresh();
+                      }}
+                    />
+                  </div>
+                </>
+              ) : null}
+            </div>
           </div>
         </div>
       )}
+
+      {contextMenu ? (
+        <div
+          data-deploy-context-menu
+          className="fixed z-50 min-w-[220px] overflow-hidden rounded-xl border border-white/[0.1] bg-[#1a1a1c] py-1 shadow-[0_16px_48px_rgba(0,0,0,0.5)]"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          <p className="px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-neutral-500">
+            New deployment
+          </p>
+          <button
+            type="button"
+            onClick={() => openCreate("github")}
+            className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-neutral-200 hover:bg-white/[0.06]"
+          >
+            <GitBranch className="h-3.5 w-3.5" />
+            GitHub repository
+          </button>
+          <button
+            type="button"
+            onClick={() => openCreate("local")}
+            className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-neutral-200 hover:bg-white/[0.06]"
+          >
+            <HardDrive className="h-3.5 w-3.5 text-sky-300" />
+            Local folder (this device)
+          </button>
+          <button
+            type="button"
+            onClick={() => openCreate("external")}
+            className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-neutral-200 hover:bg-white/[0.06]"
+          >
+            <Upload className="h-3.5 w-3.5 text-violet-300" />
+            External codebase upload
+          </button>
+          <button
+            type="button"
+            onClick={() => openCreate("server")}
+            className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-neutral-200 hover:bg-white/[0.06]"
+          >
+            <FolderInput className="h-3.5 w-3.5 text-amber-300" />
+            Server folder (internal)
+          </button>
+        </div>
+      ) : null}
+
+      <Modal
+        open={externalModal !== null}
+        title="External codebase path"
+        description="Paste or type the full folder path on this device. Mesh uploads the entire codebase to your server with progress tracking."
+        onClose={() => setExternalModal(null)}
+      >
+        <div className="space-y-4 pb-1">
+          <input
+            autoFocus
+            value={externalPath}
+            onChange={(event) => setExternalPath(event.target.value)}
+            placeholder="D:\Projects\my-bot"
+            className="w-full rounded-xl border border-white/[0.08] bg-[#0c0c0d] px-3.5 py-2.5 font-mono text-[12px] text-white outline-none focus:border-white/[0.18]"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setExternalModal(null)}
+              className="rounded-xl border border-white/[0.08] px-4 py-2 text-[12px] font-semibold text-neutral-300"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!externalModal || !externalPath.trim()) return;
+                try {
+                  await open({ defaultPath: externalPath.trim() });
+                } catch {
+                  // ignore browse failure
+                }
+                const name = externalPath.trim().split(/[/\\]/).pop() ?? "app";
+                addDraft(
+                  createDraft("external", externalModal.x, externalModal.y, {
+                    appName: name,
+                    localPath: externalPath.trim(),
+                  }),
+                );
+                setExternalModal(null);
+              }}
+              className="rounded-xl bg-violet-600 px-4 py-2 text-[12px] font-semibold text-white hover:bg-violet-500"
+            >
+              Continue
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      <FolderPickerDialog
+        open={serverPicker !== null}
+        initialPath={remoteHome}
+        onClose={() => setServerPicker(null)}
+        onSelect={async (path) => {
+          if (!serverPicker) return;
+          const name = path.split("/").filter(Boolean).pop() ?? "app";
+          addDraft(
+            createDraft("server", serverPicker.x, serverPicker.y, {
+              appName: name,
+              serverPath: path,
+            }),
+          );
+        }}
+      />
     </div>
   );
 }

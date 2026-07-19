@@ -1,0 +1,4 @@
+LINE: 694
+TOOL: Read
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\permissions\allow-mesh-commands.toml
+

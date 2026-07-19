@@ -5,13 +5,15 @@ import {
   SIDEBAR_PANEL_WIDTH,
   SIDEBAR_RAIL_WIDTH,
 } from "../../lib/layout";
+import { normalizePageId } from "../../pages/page-config";
 import { useNavigationStore } from "../../stores/useNavigationStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
-import { sidebarNavItems } from "./sidebar-data";
+import { sidebarFooterItems, sidebarNavItems } from "./sidebar-data";
 import { PanelNavItem, RailNavItem } from "./SidebarNavItems";
 
 function SidebarRail() {
   const activePageId = useNavigationStore((state) => state.activePageId);
+  const pageId = normalizePageId(activePageId);
   const setPage = useNavigationStore((state) => state.setPage);
 
   return (
@@ -21,17 +23,29 @@ function SidebarRail() {
       className="flex h-full w-[var(--sidebar-rail-width)] shrink-0 flex-col border-r border-white/[0.06] bg-[#181818]/90 backdrop-blur-xl"
     >
       <div
-        className="flex flex-col"
+        className="flex flex-1 flex-col"
         style={{ gap: RAIL_ITEM_GAP }}
       >
-        {sidebarNavItems.map((item) => (
-          <RailNavItem
-            key={item.id}
-            item={item}
-            isActive={activePageId === item.id}
-            onSelect={setPage}
-          />
-        ))}
+        <div className="flex flex-col" style={{ gap: RAIL_ITEM_GAP }}>
+          {sidebarNavItems.map((item) => (
+            <RailNavItem
+              key={item.id}
+              item={item}
+              isActive={pageId === item.id}
+              onSelect={setPage}
+            />
+          ))}
+        </div>
+        <div className="mt-auto flex flex-col pb-3" style={{ gap: RAIL_ITEM_GAP }}>
+          {sidebarFooterItems.map((item) => (
+            <RailNavItem
+              key={item.id}
+              item={item}
+              isActive={pageId === item.id}
+              onSelect={setPage}
+            />
+          ))}
+        </div>
       </div>
     </nav>
   );
@@ -39,7 +53,9 @@ function SidebarRail() {
 
 function SidebarPanel() {
   const isExpanded = useSidebarStore((state) => state.isExpanded);
+  const transitionReady = useSidebarStore((state) => state.transitionReady);
   const activePageId = useNavigationStore((state) => state.activePageId);
+  const pageId = normalizePageId(activePageId);
   const setPage = useNavigationStore((state) => state.setPage);
 
   return (
@@ -48,7 +64,10 @@ function SidebarPanel() {
       aria-hidden={!isExpanded}
       style={{ width: isExpanded ? SIDEBAR_PANEL_WIDTH : 0 }}
       className={[
-        "absolute top-0 bottom-0 left-[var(--sidebar-rail-width)] z-30 overflow-hidden bg-[#1c1c1e]/95 shadow-[6px_0_24px_-10px_rgba(0,0,0,0.3)] backdrop-blur-xl transition-[width] duration-300 ease-[cubic-bezier(0.25,0.1,0.25,1)]",
+        "absolute top-0 bottom-0 left-[var(--sidebar-rail-width)] z-30 overflow-hidden bg-[#1c1c1e]/95 shadow-[6px_0_24px_-10px_rgba(0,0,0,0.3)] backdrop-blur-xl",
+        transitionReady
+          ? "transition-[width] duration-300 ease-[cubic-bezier(0.25,0.1,0.25,1)]"
+          : "transition-none",
         isExpanded ? "border-r border-white/[0.06]" : "",
       ].join(" ")}
     >
@@ -64,7 +83,16 @@ function SidebarPanel() {
             <PanelNavItem
               key={item.id}
               label={item.label}
-              isActive={activePageId === item.id}
+              isActive={pageId === item.id}
+              onClick={() => setPage(item.id)}
+            />
+          ))}
+          <div className="my-2 border-t border-white/[0.06]" />
+          {sidebarFooterItems.map((item) => (
+            <PanelNavItem
+              key={item.id}
+              label={item.label}
+              isActive={pageId === item.id}
               onClick={() => setPage(item.id)}
             />
           ))}

@@ -1,0 +1,65 @@
+LINE: 668
+TOOL: StrReplace
+PATH: c:\Users\pawna\OneDrive\Desktop\Mesh\src-tauri\src\ssh\deploy.rs
+
+=== OLD ===
+        if let Some(rest) = line.strip_prefix("MESH_DEPLOY|") {
+            let parts: Vec<&str> = rest.splitn(3, '|').collect();
+            if parts.len() < 3 {
+                continue;
+            }
+            let app_name = parts[0].to_string();
+            let repo_url = if parts[1].is_empty() {
+                None
+            } else {
+                Some(parts[1].to_string())
+            };
+            let deploy_dir = parts[2].to_string();
+            let pm2_name = format!("mesh-{app_name}");
+            deployments.push(DeploymentEntry {
+                app_name,
+                repo_url,
+                deploy_dir,
+                pm2_name,
+                pm2_status: None,
+                port: None,
+                local_url: None,
+            });
+        }
+
+=== NEW ===
+        if let Some(rest) = line.strip_prefix("MESH_DEPLOY|") {
+            let parts: Vec<&str> = rest.splitn(6, '|').collect();
+            if parts.len() < 3 {
+                continue;
+            }
+            let app_name = parts[0].to_string();
+            let repo_url = if parts[1].is_empty() {
+                None
+            } else {
+                Some(parts[1].to_string())
+            };
+            let deploy_dir = parts[2].to_string();
+            let source_type = parts
+                .get(3)
+                .filter(|value| !value.is_empty())
+                .unwrap_or(&"github")
+                .to_string();
+            let source_path = parts
+                .get(4)
+                .filter(|value| !value.is_empty())
+                .map(|value| value.to_string());
+            let pm2_name = format!("mesh-{app_name}");
+            deployments.push(DeploymentEntry {
+                app_name,
+                repo_url,
+                deploy_dir,
+                pm2_name,
+                pm2_status: None,
+                port: None,
+                local_url: None,
+                source_type,
+                source_path,
+            });
+        }
+
