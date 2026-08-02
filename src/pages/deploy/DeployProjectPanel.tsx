@@ -55,8 +55,29 @@ import {
   runDeployRequest,
   useDeployOverview,
 } from "./useDeployOverview";
+import { ServerTerminal } from "../server/ServerTerminal";
 
 type PanelTab = DeployPanelTab;
+
+function shellCdCommand(remotePath: string): string {
+  const escaped = remotePath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `cd "${escaped}" && pwd\n`;
+}
+
+function resolveDeployTerminalPath(
+  entry: { appName: string; deployDir: string } | null,
+  lastResult: DeployResult | null,
+): string | null {
+  if (entry?.deployDir?.trim()) return entry.deployDir.trim();
+  if (lastResult?.success && lastResult.deployDir?.trim()) {
+    return lastResult.deployDir.trim();
+  }
+  if (entry?.appName) return `~/mesh-deployments/${entry.appName}`;
+  if (lastResult?.success && lastResult.appName) {
+    return `~/mesh-deployments/${lastResult.appName}`;
+  }
+  return null;
+}
 
 const fieldClassName =
   "mt-1 w-full rounded-lg border border-white/[0.06] bg-[#0c0c0d]/80 px-3 py-2 text-[12px] text-white outline-none transition-colors placeholder:text-neutral-600 focus:border-white/[0.14]";
@@ -610,6 +631,8 @@ export function DeployProjectPanel({
               }
             : undefined,
         );
+        // Land in the project-folder terminal after deploy (local upload, GitHub, or server path).
+        onTabChange("terminal");
       } else {
         await onDeployed(result);
       }
@@ -738,6 +761,11 @@ export function DeployProjectPanel({
     });
   }
 
+  const terminalPath = resolveDeployTerminalPath(entry, lastResult);
+  const terminalSessionId = terminalPath
+    ? `deploy-term-${entry?.appName ?? lastResult?.appName ?? selectionId}`
+    : null;
+
   const title = isDraft ? appName || "New deployment" : entry!.appName;
   const subtitle = sourceLabel(sourceType);
   const busy = submitting || pulling || deployActive;
@@ -807,6 +835,7 @@ export function DeployProjectPanel({
             ["config", "Config"],
             ["environment", "Env"],
             ["logs", "Logs"],
+            ["terminal", "Terminal"],
             ["manage", "Manage"],
           ] as const
         ).map(([id, label]) => (
@@ -831,7 +860,12 @@ export function DeployProjectPanel({
         ))}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+      <div
+        className={[
+          "min-h-0 flex-1 px-3 py-3",
+          tab === "terminal" ? "flex flex-col overflow-hidden" : "overflow-y-auto",
+        ].join(" ")}
+      >
         {uploadProgress && deployActive ? (
           <div className="mb-3 rounded-lg border border-sky-500/15 bg-sky-500/[0.06] px-3 py-2">
             <div className="flex items-center justify-between gap-2 text-[10px] text-sky-200/90">
@@ -1089,6 +1123,47 @@ export function DeployProjectPanel({
           </div>
         ) : null}
 
+        {tab === "terminal" && !terminalPath ? (
+          <div className="flex h-full min-h-[220px] flex-col items-start justify-center gap-2 rounded-xl border border-dashed border-white/[0.08] bg-white/[0.02] px-4 py-6">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/[0.04]">
+              <Terminal className="h-4 w-4 text-neutral-400" />
+            </div>
+            <p className="text-[13px] font-medium text-neutral-200">Deploy first to open a terminal</p>
+            <p className="max-w-sm text-[12px] leading-relaxed text-neutral-500">
+              After you upload or deploy this codebase, Mesh opens an SSH terminal in{" "}
+              <span className="font-mono text-neutral-400">~/mesh-deployments/…</span> so you can
+              run installs, builds, and any shell commands against that project.
+            </p>
+          </div>
+        ) : null}
+
+        {/* Keep the PTY mounted while the panel is open so switching tabs does not kill the session. */}
+        {terminalPath && terminalSessionId ? (
+          <div
+            className={[
+              "min-h-0 flex-1 flex-col",
+              tab === "terminal" ? "flex" : "hidden",
+            ].join(" ")}
+          >
+            <div className="mb-2 shrink-0 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5">
+              <p className="text-[10px] font-medium uppercase tracking-wide text-neutral-500">
+                Project directory
+              </p>
+              <p className="mt-0.5 truncate font-mono text-[11px] text-neutral-300">
+                {terminalPath}
+              </p>
+            </div>
+            <div className="min-h-0 flex-1">
+              <ServerTerminal
+                id={terminalSessionId}
+                startupCommand={shellCdCommand(terminalPath)}
+                isActive={tab === "terminal"}
+                className="min-h-[280px]"
+              />
+            </div>
+          </div>
+        ) : null}
+
         {tab === "manage" ? (
           <div className="space-y-2">
             {!isDraft && entry ? (
@@ -1137,6 +1212,17 @@ export function DeployProjectPanel({
                 onRefreshProxy={refreshProxy}
                 onOpenTerminal={openApplyInTerminal}
               />
+            ) : null}
+
+            {terminalPath ? (
+              <button
+                type="button"
+                onClick={() => onTabChange("terminal")}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/[0.08] px-4 py-2.5 text-[12px] font-medium text-neutral-200 hover:bg-white/[0.04]"
+              >
+                <Terminal className="h-4 w-4" />
+                Open project terminal
+              </button>
             ) : null}
 
             {!isDraft && entry ? (

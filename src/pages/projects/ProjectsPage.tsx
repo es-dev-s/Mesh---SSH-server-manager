@@ -10,20 +10,24 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  Server,
   Upload,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigationStore } from "../../stores/useNavigationStore";
 import { FolderPickerDialog } from "../../components/ui/FolderPickerDialog";
 import { Modal } from "../../components/ui/Modal";
 import { useSshStore } from "../../hooks/useSshMonitor";
 import type {
+  DeployCanvasProject,
   DeployDraft,
   DeployPanelTab,
   DeployResult,
   DeployRuntimeStatus,
   DeploySelection,
   DeploySourceType,
+  DeploymentEntry,
 } from "../../types/deploy";
 import {
   deployRuntimeStatus,
@@ -55,6 +59,67 @@ import { useDeployUploadProgress } from "../deploy/useDeployUploadProgress";
 import { useWorkspaceStore } from "./useWorkspaceStore";
 import { CanvasConnectionLayer } from "./CanvasConnectionLayer";
 import { useCanvasEnvBindings } from "./useCanvasEnvBindings";
+import { ImportFromServerModal } from "./ImportFromServerModal";
+
+function isPm2Live(status: string | null | undefined): boolean {
+  if (!status) return false;
+  const normalized = status.toLowerCase();
+  return (
+    normalized === "online" ||
+    normalized === "launching" ||
+    normalized === "running" ||
+    normalized === "waiting"
+  );
+}
+
+function slugifyAppName(value: string): string {
+  const slug = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "app";
+}
+
+function displayNameFromServerSlug(slug: string): string {
+  const match = slug.match(/^[a-f0-9]{8}-(.+)$/i);
+  return match?.[1] ?? slug;
+}
+
+function draftCandidateSlugs(draft: DeployDraft, workspaceProjectId: string): string[] {
+  const display = draft.appName.trim();
+  if (!display) return [];
+  return [
+    ...new Set([deployServerAppName(workspaceProjectId, display), slugifyAppName(display)]),
+  ];
+}
+
+function canvasProjectFromEntry(entry: DeploymentEntry): DeployCanvasProject {
+  return {
+    appName: displayNameFromServerSlug(entry.appName),
+    serverAppName: entry.appName,
+    sourceType: entry.sourceType,
+    sourceLabel:
+      entry.sourcePath ||
+      entry.repoUrl ||
+      entry.deployDir ||
+      displayNameFromServerSlug(entry.appName),
+  };
+}
+
+function canvasProjectFromDraft(draft: DeployDraft, serverAppName: string): DeployCanvasProject {
+  return {
+    appName: draft.appName.trim() || displayNameFromServerSlug(serverAppName),
+    serverAppName,
+    sourceType: draft.sourceType,
+    sourceLabel:
+      draft.repoUrl ||
+      draft.localPath ||
+      draft.serverPath ||
+      draft.appName ||
+      serverAppName,
+  };
+}
 
 type ContextMenuState = {
   x: number;
@@ -308,6 +373,7 @@ function PanelResizeHandle({
 }
 
 export function ProjectsPage() {
+  const setPage = useNavigationStore((state) => state.setPage);
   const snapshot = useSshStore((state) => state.snapshot);
   const profileScope = useMemo(
     () => profileScopeFromConnection(snapshot.user, snapshot.host, snapshot.port),
@@ -383,6 +449,8 @@ export function ProjectsPage() {
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [bindingsRefreshKey, setBindingsRefreshKey] = useState(0);
+  const [importOpen, setImportOpen] = useState(false);
+  const [promoteNotice, setPromoteNotice] = useState<string | null>(null);
 
   const { lines: deployLogLines, clear: clearDeployLog } = useDeployLog(deployActive);
   const { progress: uploadProgress, clear: clearUploadProgress } = useDeployUploadProgress(deployActive);
@@ -522,11 +590,156 @@ export function ProjectsPage() {
     };
   }, [workspaceReady, activeProject?.id, canvas?.dbProjectIds.join("\0")]);
 
+  const canvasDeploySlugs = useMemo(() => {
+    const set = new Set<string>();
+    for (const project of deployProjects) {
+      set.add(project.serverAppName ?? project.appName);
+    }
+    return set;
+  }, [deployProjects]);
+
+  /** All deploy slugs already known in this Mesh app (any workspace project canvas). */
+  const knownDeploySlugs = useMemo(() => {
+    const set = new Set<string>();
+    for (const project of store?.projects ?? []) {
+      for (const deploy of project.canvas.deployProjects) {
+        set.add(deploy.serverAppName ?? deploy.appName);
+      }
+    }
+    return set;
+  }, [store?.projects]);
+
   const patchCanvas = useCallback(
     (updater: (current: WorkspaceCanvasState) => WorkspaceCanvasState) => {
       updateActiveCanvas(updater);
     },
     [updateActiveCanvas],
+  );
+
+  // Promote drafts to live canvas nodes when their mesh PM2 process is online
+  // (e.g. started from the project Terminal after a local upload).
+  useEffect(() => {
+    if (!workspaceReady || !activeProject?.id || !overview || drafts.length === 0) return;
+
+    const promotions: Array<{ draftId: string; project: DeployCanvasProject }> = [];
+    for (const draft of drafts) {
+      const slugs = draftCandidateSlugs(draft, activeProject.id);
+      if (slugs.length === 0) continue;
+      const entry = overview.deployments.find((item) => slugs.includes(item.appName));
+      if (!entry) continue;
+      const live =
+        isPm2Live(entry.pm2Status) ||
+        isPm2Live(pm2Processes?.find((process) => process.name === entry.pm2Name)?.status);
+      if (!live) continue;
+      if (canvasDeploySlugs.has(entry.appName)) continue;
+      promotions.push({
+        draftId: draft.id,
+        project: canvasProjectFromDraft(draft, entry.appName),
+      });
+    }
+
+    if (promotions.length === 0) return;
+
+    patchCanvas((current) => {
+      let next = { ...current };
+      for (const { draftId, project } of promotions) {
+        const nodeId = deployCanvasNodeId(project);
+        const pos = next.positions[draftId];
+        const nextPositions = { ...next.positions };
+        if (pos) {
+          nextPositions[nodeId] = pos;
+          delete nextPositions[draftId];
+        }
+        const savedTab = (next.panelTabs ?? {})[draftId];
+        const nextTabs = { ...(next.panelTabs ?? {}) };
+        if (savedTab) {
+          nextTabs[nodeId] = savedTab;
+          delete nextTabs[draftId];
+        }
+        next = {
+          ...next,
+          positions: nextPositions,
+          panelTabs: nextTabs,
+          drafts: next.drafts.filter((item) => item.id !== draftId),
+          deployProjects: [
+            ...next.deployProjects.filter((item) => deployCanvasNodeId(item) !== nodeId),
+            project,
+          ],
+          selectedNodeId: nodeId,
+        };
+      }
+      return next;
+    });
+
+    const names = promotions.map((item) => item.project.appName).join(", ");
+    setPromoteNotice(`Live on server — promoted ${names} to the canvas.`);
+    window.setTimeout(() => setPromoteNotice(null), 4000);
+    void refreshDeploy();
+  }, [
+    workspaceReady,
+    activeProject?.id,
+    overview,
+    drafts,
+    pm2Processes,
+    canvasDeploySlugs,
+    patchCanvas,
+    refreshDeploy,
+  ]);
+
+  const handleImportDeployments = useCallback(
+    (entries: DeploymentEntry[]) => {
+      if (entries.length === 0) return;
+      patchCanvas((current) => {
+        const nextPositions = { ...current.positions };
+        const nextProjects = [...current.deployProjects];
+        entries.forEach((entry, index) => {
+          const project = canvasProjectFromEntry(entry);
+          const nodeId = deployCanvasNodeId(project);
+          if (nextProjects.some((item) => deployCanvasNodeId(item) === nodeId)) return;
+          nextProjects.push(project);
+          if (!nextPositions[nodeId]) {
+            nextPositions[nodeId] = {
+              x: 40 + ((nextProjects.length + index) % 4) * 230,
+              y: 40 + Math.floor((nextProjects.length + index) / 4) * 120,
+            };
+          }
+        });
+        return {
+          ...current,
+          positions: nextPositions,
+          deployProjects: nextProjects,
+        };
+      });
+      void refreshDeploy();
+    },
+    [patchCanvas, refreshDeploy],
+  );
+
+  const handleImportDbIds = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      patchCanvas((current) => {
+        const nextIds = [...current.dbProjectIds];
+        const nextPositions = { ...current.positions };
+        ids.forEach((id, index) => {
+          if (!nextIds.includes(id)) nextIds.push(id);
+          const nodeId = dbNodeId(id);
+          if (!nextPositions[nodeId]) {
+            nextPositions[nodeId] = {
+              x: 80 + (index % 3) * 240,
+              y: 220 + Math.floor(index / 3) * 130,
+            };
+          }
+        });
+        return {
+          ...current,
+          dbProjectIds: nextIds,
+          positions: nextPositions,
+        };
+      });
+      void refreshDb();
+    },
+    [patchCanvas, refreshDb],
   );
 
   useEffect(() => {
@@ -1154,6 +1367,16 @@ export function ProjectsPage() {
                         ].join(" ")}
                       />
                     </span>
+                    {dbWorkspace &&
+                    (!dbWorkspace.postgresqlRunning || !dbWorkspace.redisRunning) ? (
+                      <button
+                        type="button"
+                        onClick={() => setPage("apps")}
+                        className="text-[11px] font-medium text-violet-300 hover:text-violet-200"
+                      >
+                        Install on Apps →
+                      </button>
+                    ) : null}
                   </div>
                 </div>
                 <div className="h-10 w-px bg-white/[0.06]" />
@@ -1169,6 +1392,14 @@ export function ProjectsPage() {
                   </div>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-violet-400/25 bg-violet-500/10 px-3 py-1.5 text-[12px] font-medium text-violet-200 hover:bg-violet-500/15"
+              >
+                <Server className="h-3.5 w-3.5" />
+                Import from server
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1288,12 +1519,21 @@ export function ProjectsPage() {
                 })}
 
                 {!loading && serviceCount === 0 ? (
-                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                    <div className="text-center">
+                  <div className="absolute inset-0 flex items-center justify-center">
+                    <div className="pointer-events-auto text-center">
                       <p className="text-[13px] font-medium text-neutral-400">Empty project</p>
                       <p className="mt-1 text-[11px] text-neutral-600">
-                        Right-click to add deployments, PostgreSQL, or Redis
+                        Right-click to add deployments, PostgreSQL, or Redis — or import what is
+                        already running on this server.
                       </p>
+                      <button
+                        type="button"
+                        onClick={() => setImportOpen(true)}
+                        className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-[12px] font-medium text-neutral-200 hover:bg-white/[0.07]"
+                      >
+                        <Server className="h-3.5 w-3.5" />
+                        Import from server
+                      </button>
                     </div>
                   </div>
                 ) : null}
@@ -1585,6 +1825,24 @@ export function ProjectsPage() {
           );
         }}
       />
+
+      {activeProject ? (
+        <ImportFromServerModal
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          workspaceProjectId={activeProject.id}
+          deployments={overview?.deployments ?? []}
+          knownDeploySlugs={knownDeploySlugs}
+          onImportDeployments={handleImportDeployments}
+          onImportDbIds={handleImportDbIds}
+        />
+      ) : null}
+
+      {promoteNotice ? (
+        <div className="pointer-events-none fixed bottom-6 left-1/2 z-[80] -translate-x-1/2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-2 text-[12px] text-emerald-100 shadow-lg backdrop-blur-md">
+          {promoteNotice}
+        </div>
+      ) : null}
     </div>
   );
 }

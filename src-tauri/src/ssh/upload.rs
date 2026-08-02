@@ -1,9 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -11,7 +10,7 @@ use super::connection::{SshConnection, SshError};
 
 pub const DEPLOY_UPLOAD_PROGRESS_EVENT: &str = "deploy://upload-progress";
 
-const CHUNK_SIZE: usize = 32 * 1024;
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,34 +56,39 @@ pub fn pack_directory(source: &Path) -> Result<PathBuf, UploadError> {
         .unwrap_or(0);
     let archive = std::env::temp_dir().join(format!("mesh-upload-{stamp}.tar.gz"));
 
-    let status = Command::new("tar")
-        .args([
-            "-czf",
-            archive.to_str().unwrap_or("mesh-upload.tar.gz"),
-            "--exclude=node_modules",
-            "--exclude=.git",
-            "--exclude=target",
-            "--exclude=dist",
-            "--exclude=.next",
-            "--exclude=.turbo",
-            "-C",
-            parent.to_str().unwrap_or("."),
-            name,
-        ])
-        .status()
+    let mut command = Command::new("tar");
+    command.args([
+        "-czf",
+        archive.to_str().unwrap_or("mesh-upload.tar.gz"),
+        "--exclude=node_modules",
+        "--exclude=.git",
+        "--exclude=target",
+        "--exclude=dist",
+        "--exclude=.next",
+        "--exclude=.turbo",
+        "-C",
+        parent.to_str().unwrap_or("."),
+        name,
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+
+    let output = command
+        .output()
         .map_err(|error| UploadError::Local(format!("Failed to run tar: {error}")))?;
 
-    if !status.success() {
-        return Err(UploadError::Local(
-            "Failed to create archive — ensure tar is available on this device".into(),
-        ));
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(UploadError::Local(format!(
+            "Failed to create archive — ensure tar is available: {}",
+            detail.trim()
+        )));
     }
 
     Ok(archive)
-}
-
-fn shell_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 pub async fn upload_file_with_progress(
@@ -96,13 +100,6 @@ pub async fn upload_file_with_progress(
     let bytes = std::fs::read(local_file)
         .map_err(|error| UploadError::Local(format!("Read archive failed: {error}")))?;
     let total = bytes.len() as u64;
-    let remote_partial = format!("{remote_path}.partial");
-    let remote_quoted = shell_single_quote(remote_path);
-    let partial_quoted = shell_single_quote(&remote_partial);
-
-    connection
-        .exec(&format!("sh -lc 'rm -f {partial_quoted} && : > {partial_quoted}'"))
-        .await?;
 
     if let Some(ref callback) = on_progress {
         callback(DeployUploadProgress {
@@ -114,22 +111,14 @@ pub async fn upload_file_with_progress(
         });
     }
 
-    let mut sent: u64 = 0;
-    for chunk in bytes.chunks(CHUNK_SIZE) {
-        let encoded = STANDARD.encode(chunk);
-        let script = format!(
-            "sh -lc 'echo {} | base64 -d >> {}'",
-            shell_single_quote(&encoded),
-            partial_quoted
-        );
-        connection.exec(&script).await?;
-        sent += chunk.len() as u64;
+    let progress_cb = on_progress.clone();
+    let mut progress_fn = move |sent: u64, total: u64| {
         let percent = if total == 0 {
             100
         } else {
             ((sent.saturating_mul(100)) / total) as u32
         };
-        if let Some(ref callback) = on_progress {
+        if let Some(ref callback) = progress_cb {
             callback(DeployUploadProgress {
                 phase: "uploading".into(),
                 bytes_sent: sent,
@@ -138,10 +127,15 @@ pub async fn upload_file_with_progress(
                 message: format!("Uploading {sent}/{total} bytes"),
             });
         }
-    }
+    };
 
     connection
-        .exec(&format!("sh -lc 'mv {partial_quoted} {remote_quoted}'"))
+        .write_remote_file_bytes(
+            remote_path,
+            &bytes,
+            TRANSFER_TIMEOUT,
+            Some(&mut progress_fn),
+        )
         .await?;
 
     if let Some(ref callback) = on_progress {

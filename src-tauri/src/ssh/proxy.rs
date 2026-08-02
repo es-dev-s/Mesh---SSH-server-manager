@@ -539,7 +539,16 @@ pub async fn reload_nginx(connection: &SshConnection) -> Result<NginxReloadResul
 async fn read_nginx_configs(connection: &SshConnection) -> Result<Vec<ParsedConfigFile>, ProxyError> {
     let script = r#"sh -lc 'for link in /etc/nginx/sites-enabled/*; do [ -e "$link" ] || continue; real=$(readlink -f "$link" 2>/dev/null || echo "$link"); echo "MESH_NGINX_FILE|$link|$real"; cat "$real" 2>/dev/null; echo "MESH_NGINX_END"; done'"#;
     let payload = connection.exec(script).await?;
-    parse_nginx_payload(&payload)
+    let all = parse_nginx_payload(&payload)?;
+    // Filter out LB-owned conf.d files that may be symlinked into sites-enabled
+    let filtered = all
+        .into_iter()
+        .filter(|f| {
+            let basename = f.enabled_path.rsplit('/').next().unwrap_or("");
+            !basename.starts_with(super::load_balancer::LB_FILE_PREFIX)
+        })
+        .collect();
+    Ok(filtered)
 }
 
 async fn read_listening_ports(connection: &SshConnection) -> Result<Vec<ListeningEntry>, ProxyError> {
@@ -803,6 +812,12 @@ fn ensure_not_protected_filename(domain: &str) -> Result<(), ProxyError> {
     if PROTECTED_CONFIG_NAMES.iter().any(|name| *name == domain) {
         return Err(ProxyError::Protected(format!(
             "refusing to modify protected nginx config \"{domain}\""
+        )));
+    }
+    // Refuse to touch LB-owned files (mesh-lb-*) — they belong to load_balancer.rs
+    if domain.starts_with(super::load_balancer::LB_FILE_PREFIX) {
+        return Err(ProxyError::Protected(format!(
+            "refusing to modify Mesh LB config \"{domain}\" — manage it via the Load Balancer page"
         )));
     }
     Ok(())

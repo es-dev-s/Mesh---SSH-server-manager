@@ -19,6 +19,9 @@ pub mod provision;
 pub mod profiles;
 pub mod auto_pull;
 pub mod backup;
+pub mod apps;
+pub mod load_balancer;
+pub mod transfer;
 
 pub use manager::SshService;
 

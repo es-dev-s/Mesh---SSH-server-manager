@@ -91,6 +91,39 @@ pub struct CreateDbProjectInput {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ImportDbProjectInput {
+    pub workspace_project_id: String,
+    pub engine: String,
+    pub resource_name: String,
+    pub display_name: Option<String>,
+    pub canvas_x: f64,
+    pub canvas_y: f64,
+    pub redis_db_index: Option<u32>,
+    pub sudo_password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshDbResourceCandidate {
+    pub engine: String,
+    pub resource_name: String,
+    pub display_name: String,
+    pub detail: Option<String>,
+    pub already_linked: bool,
+    pub local_project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverMeshDbResourcesResult {
+    pub server_host: String,
+    pub postgresql: Vec<MeshDbResourceCandidate>,
+    pub redis: Vec<MeshDbResourceCandidate>,
+    pub local_projects: Vec<DbProjectSummary>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClaimDbProjectsInput {
     pub workspace_project_id: String,
     pub ids: Vec<String>,
@@ -388,6 +421,279 @@ pub async fn create_project(
 
     get_detail(store, &id).map_err(DbProjectError::Operation)
 }
+
+/// Scan the server for Mesh-managed Postgres DBs / Redis ACL users and return
+/// local profile rows so a new laptop can import them onto a canvas.
+pub async fn discover_mesh_resources(
+    store: &AppStore,
+    connection: &SshConnection,
+    server_host: &str,
+) -> Result<DiscoverMeshDbResourcesResult, DbProjectError> {
+    ensure_schema(store).map_err(DbProjectError::Operation)?;
+    let profile_id = profiles::active_profile_id(store)
+        .map_err(DbProjectError::Operation)?
+        .ok_or_else(|| DbProjectError::Operation("Select an SSH profile first".into()))?;
+
+    let local_projects = list_by_profile(store, &profile_id).map_err(DbProjectError::Operation)?;
+    let linked: std::collections::HashMap<String, String> = local_projects
+        .iter()
+        .map(|project| (project.resource_name.clone(), project.id.clone()))
+        .collect();
+
+    let payload = connection
+        .exec_with_timeout(DISCOVER_MESH_DB_SCRIPT, std::time::Duration::from_secs(45))
+        .await?;
+
+    let mut postgresql = Vec::new();
+    let mut redis = Vec::new();
+
+    for line in payload.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let Some(rest) = line.strip_prefix("MESH_IMPORT|") else {
+            continue;
+        };
+        let parts: Vec<&str> = rest.splitn(3, '|').collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let engine = parts[0].to_string();
+        let resource_name = parts[1].to_string();
+        if !is_mesh_resource(&resource_name, &engine) {
+            continue;
+        }
+        let detail = parts
+            .get(2)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.to_string());
+        let local_project_id = linked.get(&resource_name).cloned();
+        let candidate = MeshDbResourceCandidate {
+            engine: engine.clone(),
+            resource_name: resource_name.clone(),
+            display_name: display_name_from_resource(&resource_name, &engine),
+            detail,
+            already_linked: local_project_id.is_some(),
+            local_project_id,
+        };
+        if engine == "postgresql" {
+            postgresql.push(candidate);
+        } else if engine == "redis" {
+            redis.push(candidate);
+        }
+    }
+
+    postgresql.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+    redis.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+
+    Ok(DiscoverMeshDbResourcesResult {
+        server_host: server_host.to_string(),
+        postgresql,
+        redis,
+        local_projects,
+    })
+}
+
+/// Link an existing Mesh-managed DB on the server into this laptop's SQLite + workspace.
+/// If credentials are not on this device, regenerates the password on the server.
+pub async fn import_existing_project(
+    store: &AppStore,
+    connection: &SshConnection,
+    server_host: &str,
+    input: ImportDbProjectInput,
+) -> Result<DbProjectDetail, DbProjectError> {
+    ensure_schema(store).map_err(DbProjectError::Operation)?;
+    let profile_id = profiles::active_profile_id(store)
+        .map_err(DbProjectError::Operation)?
+        .ok_or_else(|| DbProjectError::Operation("Select an SSH profile first".into()))?;
+
+    let workspace_project_id = input.workspace_project_id.trim();
+    if workspace_project_id.is_empty() {
+        return Err(DbProjectError::Operation(
+            "Workspace project id is required".into(),
+        ));
+    }
+
+    let engine = input.engine.to_lowercase();
+    if engine != "postgresql" && engine != "redis" {
+        return Err(DbProjectError::Operation(
+            "Engine must be postgresql or redis".into(),
+        ));
+    }
+
+    let resource_name = input.resource_name.trim().to_string();
+    if !is_mesh_resource(&resource_name, &engine) {
+        return Err(DbProjectError::Operation(
+            "Only Mesh-managed resources (mesh_p_* / mesh_r_*) can be imported".into(),
+        ));
+    }
+
+    if let Some(existing) = find_row_by_resource(store, &profile_id, &resource_name)
+        .map_err(DbProjectError::Operation)?
+    {
+        store
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE db_projects SET workspace_project_id = ?3, canvas_x = ?4, canvas_y = ?5
+                     WHERE profile_id = ?1 AND id = ?2",
+                    params![
+                        profile_id,
+                        existing.id,
+                        workspace_project_id,
+                        input.canvas_x,
+                        input.canvas_y
+                    ],
+                )
+                .map_err(|error| error.to_string())?;
+                Ok(())
+            })
+            .map_err(DbProjectError::Operation)?;
+        return get_detail(store, &existing.id).map_err(DbProjectError::Operation);
+    }
+
+    let overview = database::scan_databases(connection, server_host).await?;
+    if engine == "postgresql" && !overview.postgresql.running {
+        return Err(DbProjectError::Operation(
+            "PostgreSQL is not running — install it from Apps first".into(),
+        ));
+    }
+    if engine == "redis" && !overview.redis.running {
+        return Err(DbProjectError::Operation(
+            "Redis is not running — install it from Apps first".into(),
+        ));
+    }
+
+    let password = generate_password();
+    let id = Uuid::new_v4().to_string();
+    let display = input
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| display_name_from_resource(&resource_name, &engine));
+
+    if name_taken_in_workspace(store, &profile_id, workspace_project_id, &display)
+        .map_err(DbProjectError::Operation)?
+    {
+        return Err(DbProjectError::Operation(format!(
+            "A database named \"{display}\" is already on this project canvas"
+        )));
+    }
+
+    let (port, redis_db_index, redis_key_prefix) = if engine == "postgresql" {
+        provision_postgres(
+            connection,
+            &resource_name,
+            &password,
+            input.sudo_password.as_deref(),
+        )
+        .await?;
+        (5432u16, None, None)
+    } else {
+        let db_index = input
+            .redis_db_index
+            .filter(|index| *index > 0 && *index < 16)
+            .unwrap_or(1);
+        let prefix = format!("{resource_name}:");
+        provision_redis(
+            connection,
+            &resource_name,
+            &password,
+            db_index,
+            &prefix,
+            input.sudo_password.as_deref(),
+        )
+        .await?;
+        (6379u16, Some(db_index), Some(prefix))
+    };
+
+    let row = DbProjectRow {
+        id: id.clone(),
+        profile_id,
+        workspace_project_id: workspace_project_id.to_string(),
+        name: display,
+        engine: engine.clone(),
+        resource_name: resource_name.clone(),
+        username: resource_name,
+        password,
+        canvas_x: input.canvas_x,
+        canvas_y: input.canvas_y,
+        host: server_host.to_string(),
+        port,
+        redis_db_index,
+        redis_key_prefix,
+        created_at: unix_timestamp_secs(),
+    };
+
+    insert_row(store, &row).map_err(DbProjectError::Operation)?;
+    get_detail(store, &id).map_err(DbProjectError::Operation)
+}
+
+fn find_row_by_resource(
+    store: &AppStore,
+    profile_id: &str,
+    resource_name: &str,
+) -> Result<Option<DbProjectRow>, String> {
+    store.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, profile_id, workspace_project_id, name, engine, resource_name, username, password,
+                        canvas_x, canvas_y, host, port, redis_db_index, redis_key_prefix, created_at
+                 FROM db_projects WHERE profile_id = ?1 AND resource_name = ?2 LIMIT 1",
+            )
+            .map_err(|error| error.to_string())?;
+        let mut rows = stmt
+            .query(params![profile_id, resource_name])
+            .map_err(|error| error.to_string())?;
+        let Some(row) = rows.next().map_err(|error| error.to_string())? else {
+            return Ok(None);
+        };
+        Ok(Some(map_row(row).map_err(|error| error.to_string())?))
+    })
+}
+
+fn display_name_from_resource(resource_name: &str, engine: &str) -> String {
+    let stripped = match engine {
+        "postgresql" => resource_name
+            .strip_prefix(PG_PREFIX)
+            .unwrap_or(resource_name),
+        "redis" => resource_name
+            .strip_prefix(REDIS_PREFIX)
+            .unwrap_or(resource_name),
+        _ => resource_name,
+    };
+    let pretty = stripped.replace('_', "-");
+    if pretty.is_empty() {
+        resource_name.to_string()
+    } else {
+        pretty
+    }
+}
+
+const DISCOVER_MESH_DB_SCRIPT: &str = r#"sh -lc '
+if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+  SUDO="sudo -n"
+else
+  SUDO=""
+fi
+if command -v psql >/dev/null 2>&1 || [ -n "$SUDO" ]; then
+  if [ -n "$SUDO" ]; then
+    $SUDO -u postgres psql -t -A -c "SELECT datname FROM pg_database WHERE datname LIKE '\''mesh_p_%'\'' ORDER BY datname;" 2>/dev/null | while IFS= read -r db; do
+      [ -n "$db" ] && echo "MESH_IMPORT|postgresql|$db|"
+    done
+  else
+    psql -t -A -c "SELECT datname FROM pg_database WHERE datname LIKE '\''mesh_p_%'\'' ORDER BY datname;" 2>/dev/null | while IFS= read -r db; do
+      [ -n "$db" ] && echo "MESH_IMPORT|postgresql|$db|"
+    done
+  fi
+fi
+if command -v redis-cli >/dev/null 2>&1; then
+  redis-cli ACL LIST 2>/dev/null | while IFS= read -r line; do
+    user=$(printf "%s\n" "$line" | cut -d" " -f2)
+    case "$user" in
+      mesh_r_*) echo "MESH_IMPORT|redis|$user|acl" ;;
+    esac
+  done
+fi
+'"#;
 
 pub async fn delete_project(
     store: &AppStore,

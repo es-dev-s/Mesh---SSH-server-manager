@@ -115,7 +115,7 @@ export type DeployCanvasProject = {
   sourceLabel: string;
 };
 
-export type DeployPanelTab = "config" | "environment" | "logs" | "manage";
+export type DeployPanelTab = "config" | "environment" | "logs" | "terminal" | "manage";
 
 export type DeployCanvasLayout = {
   positions: Record<string, { x: number; y: number }>;

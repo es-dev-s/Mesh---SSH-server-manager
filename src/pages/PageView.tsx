@@ -4,6 +4,9 @@ import { ProxyPage } from "./proxy/ProxyPage";
 import { ProjectsPage } from "./projects/ProjectsPage";
 import { SettingsPage } from "./settings/SettingsPage";
 import { BackupMigrationsPage } from "./backup/BackupMigrationsPage";
+import { AppsPage } from "./apps/AppsPage";
+import { LoadBalancerPage } from "./load-balancer/LoadBalancerPage";
+import { ImportPage } from "./import/ImportPage";
 import { ServerPage } from "./server/ServerPage";
 import { normalizePageId } from "./page-config";
 
@@ -23,8 +26,20 @@ export function PageView() {
     return <ProjectsPage />;
   }
 
+  if (pageId === "apps") {
+    return <AppsPage />;
+  }
+
   if (pageId === "backup") {
     return <BackupMigrationsPage />;
+  }
+
+  if (pageId === "loadbalancer") {
+    return <LoadBalancerPage />;
+  }
+
+  if (pageId === "import") {
+    return <ImportPage />;
   }
 
   if (pageId === "settings") {

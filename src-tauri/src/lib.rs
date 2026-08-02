@@ -454,6 +454,29 @@ async fn create_db_project(
 }
 
 #[tauri::command]
+async fn discover_mesh_db_resources(
+    service: tauri::State<'_, Arc<SshService>>,
+    store: tauri::State<'_, AppStore>,
+) -> Result<ssh::db_projects::DiscoverMeshDbResourcesResult, String> {
+    service
+        .discover_mesh_db_resources(&store)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn import_db_project(
+    input: ssh::db_projects::ImportDbProjectInput,
+    service: tauri::State<'_, Arc<SshService>>,
+    store: tauri::State<'_, AppStore>,
+) -> Result<ssh::db_projects::DbProjectDetail, String> {
+    service
+        .import_db_project(&store, input)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn delete_db_project(
     input: ssh::db_projects::DeleteDbProjectInput,
     service: tauri::State<'_, Arc<SshService>>,
@@ -556,12 +579,151 @@ async fn export_server_manifest(
 async fn full_config_server(
     replay_manifest: bool,
     manifest: Option<ssh::provision::ServerManifest>,
+    sudo_password: Option<String>,
     service: tauri::State<'_, Arc<SshService>>,
 ) -> Result<ssh::provision::ProvisionResult, String> {
     service
-        .full_config_server(manifest, replay_manifest, None)
+        .full_config_server(manifest, replay_manifest, sudo_password)
         .await
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn scan_server_apps(
+    service: tauri::State<'_, Arc<SshService>>,
+) -> Result<ssh::apps::ServerAppsOverview, String> {
+    service
+        .scan_server_apps()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn install_server_app(
+    input: ssh::apps::InstallServerAppInput,
+    service: tauri::State<'_, Arc<SshService>>,
+) -> Result<ssh::apps::InstallServerAppResult, String> {
+    service
+        .install_server_app(input)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn upload_to_server(
+    input: ssh::transfer::TransferUploadInput,
+    app: tauri::AppHandle,
+    service: tauri::State<'_, Arc<SshService>>,
+) -> Result<ssh::transfer::TransferResult, String> {
+    service
+        .upload_to_server(&app, input)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn download_from_server(
+    input: ssh::transfer::TransferDownloadInput,
+    app: tauri::AppHandle,
+    service: tauri::State<'_, Arc<SshService>>,
+) -> Result<ssh::transfer::TransferResult, String> {
+    service
+        .download_from_server(&app, input)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+// ── Load Balancer commands ─────────────────────────────────────────────────
+
+#[tauri::command]
+async fn list_load_balancers(
+    service: tauri::State<'_, Arc<SshService>>,
+) -> Result<ssh::load_balancer::LbOverview, String> {
+    service
+        .list_load_balancers()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn get_load_balancer_stats(
+    service: tauri::State<'_, Arc<SshService>>,
+) -> Result<ssh::load_balancer::LbLiveStats, String> {
+    service
+        .get_load_balancer_stats()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn create_load_balancer(
+    input: ssh::load_balancer::CreateLbInput,
+    service: tauri::State<'_, Arc<SshService>>,
+) -> Result<ssh::load_balancer::LbApplyResult, String> {
+    service
+        .create_load_balancer(input)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn update_load_balancer(
+    input: ssh::load_balancer::UpdateLbInput,
+    service: tauri::State<'_, Arc<SshService>>,
+) -> Result<ssh::load_balancer::LbApplyResult, String> {
+    service
+        .update_load_balancer(input)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn delete_load_balancer(
+    slug: String,
+    service: tauri::State<'_, Arc<SshService>>,
+) -> Result<ssh::load_balancer::LbDeleteResult, String> {
+    service
+        .delete_load_balancer(slug)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn check_github_for_app(
+    app_name: String,
+    service: tauri::State<'_, Arc<SshService>>,
+) -> Result<ssh::deploy::GithubCheckResult, String> {
+    service
+        .check_github_for_app(&app_name)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn get_auto_pull_setup(
+    app_name: String,
+    service: tauri::State<'_, Arc<SshService>>,
+    store: tauri::State<'_, AppStore>,
+) -> Result<ssh::auto_pull::AutoPullSetup, String> {
+    service.get_auto_pull_setup(&store, &app_name).await
+}
+
+#[tauri::command]
+async fn save_auto_pull_config(
+    input: ssh::auto_pull::SaveAutoPullInput,
+    service: tauri::State<'_, Arc<SshService>>,
+    store: tauri::State<'_, AppStore>,
+) -> Result<ssh::auto_pull::AutoPullConfig, String> {
+    service.save_auto_pull_config(&store, input).await
+}
+
+#[tauri::command]
+async fn delete_auto_pull_config(
+    app_name: String,
+    service: tauri::State<'_, Arc<SshService>>,
+    store: tauri::State<'_, AppStore>,
+) -> Result<(), String> {
+    service.delete_auto_pull_config(&store, &app_name).await
 }
 
 #[tauri::command]
@@ -642,12 +804,15 @@ pub fn run() {
             let handle = app.handle().clone();
             let monitor = ssh_service.clone();
             let ota_handle = handle.clone();
+            let auto_pull_handle = handle.clone();
+            let auto_pull_ssh = ssh_service.clone();
 
             tauri::async_runtime::spawn(async move {
                 monitor.run_monitor(handle).await;
             });
 
             ota::spawn_ota_loop(ota_handle);
+            ssh::auto_pull::spawn_auto_pull_loop(auto_pull_handle, auto_pull_ssh);
 
             Ok(())
         })
@@ -672,6 +837,10 @@ pub fn run() {
             read_deploy_commands,
             save_deploy_commands,
             pull_deploy,
+            check_github_for_app,
+            get_auto_pull_setup,
+            save_auto_pull_config,
+            delete_auto_pull_config,
             remove_deployment,
             remove_nginx_proxy,
             get_workspace_db_direct_urls,
@@ -686,6 +855,8 @@ pub fn run() {
             get_db_project,
             update_db_project_layout,
             create_db_project,
+            discover_mesh_db_resources,
+            import_db_project,
             delete_db_project,
             configure_db_remote_access,
             list_db_backups,
@@ -695,6 +866,15 @@ pub fn run() {
             migrate_postgresql_from_url,
             export_server_manifest,
             full_config_server,
+            scan_server_apps,
+            install_server_app,
+            upload_to_server,
+            download_from_server,
+            list_load_balancers,
+            get_load_balancer_stats,
+            create_load_balancer,
+            update_load_balancer,
+            delete_load_balancer,
             list_ssh_profiles,
             get_ssh_profile,
             save_ssh_profile,

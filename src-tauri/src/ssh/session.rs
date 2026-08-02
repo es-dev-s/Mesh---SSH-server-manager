@@ -1,15 +1,23 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use parking_lot::RwLock;
 use tauri::{AppHandle, Emitter};
-use tokio::sync::{watch, Mutex, RwLock as AsyncRwLock};
+use tokio::sync::{watch, Mutex, OwnedSemaphorePermit, RwLock as AsyncRwLock, Semaphore};
+use tokio::time::timeout;
 
 use super::connection::SshConnection;
 use super::types::SshSnapshot;
 
 pub const SSH_STATUS_EVENT: &str = "ssh://status";
+
+/// Concurrent short-lived SSH channels (exec/SFTP-style ops). Leaves headroom for
+/// long-lived PTY tabs under typical OpenSSH MaxSessions (often 10).
+const MAX_CONCURRENT_EXEC_CHANNELS: usize = 4;
+/// How long an op waits for a free exec slot before failing soft (session stays up).
+const EXEC_SLOT_WAIT: Duration = Duration::from_secs(45);
 
 #[derive(Clone)]
 pub struct SessionHandle {
@@ -32,6 +40,9 @@ pub struct PtyRegistration {
 /// Channel discipline: each PTY has exactly one backend task that owns its
 /// `russh::Channel` — that task is the sole reader (`channel.wait`) and sole writer
 /// (`channel.data` / `window_change`). Never share a channel across tasks.
+///
+/// Exec concurrency is gated by `exec_slots` so 24/7 use (metrics + explorer +
+/// deploy + apps scan) cannot exhaust OpenSSH MaxSessions and kill the transport.
 pub struct SessionController {
     generation: AtomicU64,
     session_id: AtomicU64,
@@ -41,6 +52,8 @@ pub struct SessionController {
     transition_lock: Mutex<()>,
     session_watch: watch::Sender<u64>,
     pty_sessions: Mutex<HashMap<String, PtyRegistration>>,
+    /// Limits concurrent short-lived channels opened via `with_connection`.
+    exec_slots: Arc<Semaphore>,
     /// Consecutive transient probe/exec channel-open failures (reset on any successful I/O).
     probe_failure_streak: AtomicU32,
     /// Set when channel pool appears exhausted; monitor recycles transport when no PTYs remain.
@@ -58,8 +71,26 @@ impl SessionController {
             transition_lock: Mutex::new(()),
             session_watch,
             pty_sessions: Mutex::new(HashMap::new()),
+            exec_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_EXEC_CHANNELS)),
             probe_failure_streak: AtomicU32::new(0),
             transport_recover_pending: AtomicBool::new(false),
+        }
+    }
+
+    /// Free exec permits (not counting waiters). Used by the monitor to skip probes under load.
+    pub fn available_exec_slots(&self) -> usize {
+        self.exec_slots.available_permits()
+    }
+
+    async fn acquire_exec_slot(&self) -> Result<OwnedSemaphorePermit, SessionError> {
+        match timeout(EXEC_SLOT_WAIT, self.exec_slots.clone().acquire_owned()).await {
+            Ok(Ok(permit)) => Ok(permit),
+            Ok(Err(_)) => Err(SessionError::Operation(
+                "SSH channel pool closed — reconnecting".into(),
+            )),
+            Err(_) => Err(SessionError::Operation(
+                "SSH is busy — too many concurrent operations. Retry in a moment.".into(),
+            )),
         }
     }
 
@@ -176,12 +207,15 @@ impl SessionController {
     }
 
     /// Run an operation against the current connection without holding `transition_lock`.
+    /// Acquires an exec slot so concurrent ops cannot exhaust MaxSessions.
     /// Validates the session generation before returning so callers can detect mid-flight reconnects.
     pub async fn with_connection<T, Fut, F>(&self, operation: F) -> Result<T, SessionError>
     where
         F: FnOnce(Arc<SshConnection>) -> Fut,
         Fut: std::future::Future<Output = Result<T, SessionError>>,
     {
+        let _slot = self.acquire_exec_slot().await?;
+
         let handle = self
             .active
             .read()

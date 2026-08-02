@@ -18,6 +18,9 @@ use super::proxy::{self, ProxyError};
 use super::deploy::{self, DeployError, PullDeployOptions};
 use super::auto_pull::{self, AutoPullConfig, AutoPullSetup, SaveAutoPullInput};
 use super::backup::{self, BackupError};
+use super::apps::{self, AppsError};
+use super::load_balancer::{self, LbError};
+use super::transfer::{self, TransferError};
 use super::provision::{self, ProvisionError};
 use super::database::{self, DatabaseScanError};
 use super::db_projects::{self, DbProjectError};
@@ -880,6 +883,34 @@ impl SshService {
             .map_err(map_database_session_error)
     }
 
+    pub async fn scan_server_apps(&self) -> Result<apps::ServerAppsOverview, AppsError> {
+        let server_host = self
+            .server_host()
+            .map_err(|error| AppsError::Operation(error.to_string()))?;
+        self.session
+            .with_connection(|connection| async move {
+                apps::scan_server_apps(&connection, &server_host)
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_apps_session_error)
+    }
+
+    pub async fn install_server_app(
+        &self,
+        input: apps::InstallServerAppInput,
+    ) -> Result<apps::InstallServerAppResult, AppsError> {
+        self.session
+            .with_connection(|connection| async move {
+                apps::install_server_app(&connection, input)
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_apps_session_error)
+    }
+
     pub async fn fetch_database_inventory(
         &self,
     ) -> Result<database::DatabaseInventory, DatabaseScanError> {
@@ -1053,6 +1084,43 @@ impl SshService {
         self.session
             .with_connection(|connection| async move {
                 db_projects::create_project(&store, &connection, &server_host, input)
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_db_project_session_error)
+    }
+
+    pub async fn discover_mesh_db_resources(
+        &self,
+        store: &AppStore,
+    ) -> Result<db_projects::DiscoverMeshDbResourcesResult, DbProjectError> {
+        let server_host = self
+            .server_host()
+            .map_err(|error| DbProjectError::Operation(error.to_string()))?;
+        let store = store.clone();
+        self.session
+            .with_connection(|connection| async move {
+                db_projects::discover_mesh_resources(&store, &connection, &server_host)
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_db_project_session_error)
+    }
+
+    pub async fn import_db_project(
+        &self,
+        store: &AppStore,
+        input: db_projects::ImportDbProjectInput,
+    ) -> Result<db_projects::DbProjectDetail, DbProjectError> {
+        let server_host = self
+            .server_host()
+            .map_err(|error| DbProjectError::Operation(error.to_string()))?;
+        let store = store.clone();
+        self.session
+            .with_connection(|connection| async move {
+                db_projects::import_existing_project(&store, &connection, &server_host, input)
                     .await
                     .map_err(|error| SessionError::Operation(error.to_string()))
             })
@@ -1542,16 +1610,22 @@ impl SshService {
                             ticks_since_stats = 0;
 
                             let pty_count = self.session.list_pty_ids().await.len();
-                            if pty_count > 0 {
+                            let free_slots = self.session.available_exec_slots();
+                            // Under load, skip metrics so terminals/deploys keep channel budget.
+                            if pty_count > 0 || free_slots == 0 {
                                 log::debug!(
-                                    "metrics refresh skipped — {pty_count} active PTY channel(s)"
+                                    "metrics refresh skipped — pty={pty_count} free_exec_slots={free_slots}"
                                 );
                                 self.session.publish_mut(&self.snapshot, &app, |snapshot| {
                                     if snapshot.state == ConnectionState::Connected {
                                         snapshot.last_error = None;
-                                        snapshot.status_message = Some(format!(
-                                            "Live session — {pty_count} terminal(s) active"
-                                        ));
+                                        snapshot.status_message = if pty_count > 0 {
+                                            Some(format!(
+                                                "Live session — {pty_count} terminal(s) active"
+                                            ))
+                                        } else {
+                                            Some("Live session — channel pool busy".into())
+                                        };
                                         snapshot.last_updated_at = Some(unix_timestamp());
                                     }
                                 });
@@ -1761,6 +1835,121 @@ impl SshService {
 
         self.session.publish(&self.snapshot, app, snapshot);
     }
+
+    // ── Load balancer ──────────────────────────────────────────────────────
+
+    pub async fn list_load_balancers(&self) -> Result<load_balancer::LbOverview, LbError> {
+        let server_host = self
+            .server_host()
+            .map_err(|error| LbError::Operation(error.to_string()))?;
+        self.session
+            .with_connection(|connection| async move {
+                load_balancer::list_load_balancers(&connection, &server_host)
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_lb_session_error)
+    }
+
+    pub async fn get_load_balancer_stats(&self) -> Result<load_balancer::LbLiveStats, LbError> {
+        self.session
+            .with_connection(|connection| async move {
+                load_balancer::get_load_balancer_stats(&connection)
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_lb_session_error)
+    }
+
+    pub async fn create_load_balancer(
+        &self,
+        input: load_balancer::CreateLbInput,
+    ) -> Result<load_balancer::LbApplyResult, LbError> {
+        self.session
+            .with_connection(|connection| async move {
+                load_balancer::create_load_balancer(&connection, input)
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_lb_session_error)
+    }
+
+    pub async fn update_load_balancer(
+        &self,
+        input: load_balancer::UpdateLbInput,
+    ) -> Result<load_balancer::LbApplyResult, LbError> {
+        self.session
+            .with_connection(|connection| async move {
+                load_balancer::update_load_balancer(&connection, input)
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_lb_session_error)
+    }
+
+    pub async fn delete_load_balancer(
+        &self,
+        slug: String,
+    ) -> Result<load_balancer::LbDeleteResult, LbError> {
+        self.session
+            .with_connection(|connection| async move {
+                load_balancer::delete_load_balancer(&connection, &slug)
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_lb_session_error)
+    }
+
+    // ── Import / file transfer ─────────────────────────────────────────────
+
+    pub async fn upload_to_server(
+        &self,
+        app: &AppHandle,
+        input: transfer::TransferUploadInput,
+    ) -> Result<transfer::TransferResult, TransferError> {
+        let app = app.clone();
+        self.session
+            .with_connection(|connection| async move {
+                let progress = {
+                    let app = app.clone();
+                    Arc::new(move |payload: transfer::TransferProgress| {
+                        let _ = app.emit(transfer::TRANSFER_PROGRESS_EVENT, payload);
+                    }) as Arc<dyn Fn(transfer::TransferProgress) + Send + Sync>
+                };
+                transfer::upload_to_server_with_progress(&connection, input, Some(progress))
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_transfer_session_error)
+    }
+
+    pub async fn download_from_server(
+        &self,
+        app: &AppHandle,
+        input: transfer::TransferDownloadInput,
+    ) -> Result<transfer::TransferResult, TransferError> {
+        let app = app.clone();
+        self.session
+            .with_connection(|connection| async move {
+                let progress = {
+                    let app = app.clone();
+                    Arc::new(move |payload: transfer::TransferProgress| {
+                        let _ = app.emit(transfer::TRANSFER_PROGRESS_EVENT, payload);
+                    }) as Arc<dyn Fn(transfer::TransferProgress) + Send + Sync>
+                };
+                transfer::download_from_server_with_progress(&connection, input, Some(progress))
+                    .await
+                    .map_err(|error| SessionError::Operation(error.to_string()))
+            })
+            .await
+            .map_err(map_transfer_session_error)
+    }
 }
 
 pub fn config_error_message(error: ConfigError) -> String {
@@ -1821,6 +2010,16 @@ fn map_database_session_error(error: SessionError) -> DatabaseScanError {
     }
 }
 
+fn map_apps_session_error(error: SessionError) -> AppsError {
+    match error {
+        SessionError::NotConnected => AppsError::Operation("SSH session is not connected".into()),
+        SessionError::Expired => AppsError::Operation("SSH session expired — try again".into()),
+        SessionError::Command(ssh) => AppsError::Ssh(ssh),
+        SessionError::Explorer(explorer) => AppsError::Operation(explorer.to_string()),
+        SessionError::Operation(message) => AppsError::Operation(message),
+    }
+}
+
 fn map_db_project_session_error(error: SessionError) -> DbProjectError {
     match error {
         SessionError::NotConnected => {
@@ -1846,6 +2045,28 @@ fn map_backup_session_error(error: SessionError) -> BackupError {
         SessionError::Command(ssh) => BackupError::Ssh(ssh),
         SessionError::Explorer(explorer) => BackupError::Operation(explorer.to_string()),
         SessionError::Operation(message) => BackupError::Operation(message),
+    }
+}
+
+fn map_lb_session_error(error: SessionError) -> LbError {
+    match error {
+        SessionError::NotConnected => LbError::Operation("SSH session is not connected".into()),
+        SessionError::Expired => LbError::Operation("SSH session expired — try again".into()),
+        SessionError::Command(ssh) => LbError::Ssh(ssh),
+        SessionError::Explorer(explorer) => LbError::Operation(explorer.to_string()),
+        SessionError::Operation(message) => LbError::Operation(message),
+    }
+}
+
+fn map_transfer_session_error(error: SessionError) -> TransferError {
+    match error {
+        SessionError::NotConnected => {
+            TransferError::Operation("SSH session is not connected".into())
+        }
+        SessionError::Expired => TransferError::Operation("SSH session expired — try again".into()),
+        SessionError::Command(ssh) => TransferError::Ssh(ssh),
+        SessionError::Explorer(explorer) => TransferError::Operation(explorer.to_string()),
+        SessionError::Operation(message) => TransferError::Operation(message),
     }
 }
 

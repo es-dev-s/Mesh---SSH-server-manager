@@ -14,6 +14,7 @@ interface ServerTerminalProps {
   id: string;
   startupCommand?: string;
   isActive?: boolean;
+  className?: string;
 }
 
 function saneDimension(value: number | undefined, fallback: number): number {
@@ -27,6 +28,7 @@ export function ServerTerminal({
   id,
   startupCommand,
   isActive = true,
+  className = "",
 }: ServerTerminalProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
@@ -217,12 +219,17 @@ export function ServerTerminal({
   }, [id, isActive]);
 
   return (
-    <div className="relative h-full w-full bg-[#0c0c0d] p-3 rounded-lg border border-white/[0.04]">
+    <div
+      className={[
+        "relative h-full min-h-0 w-full rounded-lg border border-white/[0.04] bg-[#0c0c0d] p-3",
+        className,
+      ].join(" ")}
+    >
       {!isReady && (
-        <div className="absolute inset-0 flex items-center justify-center bg-[#0c0c0d]/80 backdrop-blur-sm z-10">
+        <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0c0c0d]/80 backdrop-blur-sm">
           <div className="flex flex-col items-center gap-3">
             <div className="h-6 w-6 animate-spin rounded-full border-2 border-white/20 border-t-white" />
-            <p className="text-[12px] text-neutral-400 font-medium">Connecting PTY stream...</p>
+            <p className="text-[12px] font-medium text-neutral-400">Connecting PTY stream...</p>
           </div>
         </div>
       )}

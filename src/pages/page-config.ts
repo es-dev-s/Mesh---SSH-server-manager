@@ -1,4 +1,13 @@
-export type PageId = "home" | "server" | "proxy" | "projects" | "backup" | "settings";
+export type PageId =
+  | "home"
+  | "server"
+  | "proxy"
+  | "projects"
+  | "apps"
+  | "backup"
+  | "loadbalancer"
+  | "import"
+  | "settings";
 
 export type PageMeta = {
   id: PageId;
@@ -27,10 +36,25 @@ export const pages: Record<PageId, PageMeta> = {
     title: "Projects",
     description: "Railway-style workspace for deployments, PostgreSQL, and Redis.",
   },
+  apps: {
+    id: "apps",
+    title: "Apps",
+    description: "Install and manage production packages on your Linux server.",
+  },
   backup: {
     id: "backup",
     title: "Backup & Migrations",
     description: "PostgreSQL and Redis backups with restore when a database dies.",
+  },
+  loadbalancer: {
+    id: "loadbalancer",
+    title: "Load Balancer",
+    description: "Distribute traffic across upstream services.",
+  },
+  import: {
+    id: "import",
+    title: "Import",
+    description: "Upload and download files and folders between your device and the server.",
   },
   settings: {
     id: "settings",

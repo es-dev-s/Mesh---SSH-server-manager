@@ -30,7 +30,7 @@ russh = "0.44"
 russh-keys = "0.44"
 async-trait = "0.1"
 dotenvy = "0.15"
-tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync", "io-util"] }
 parking_lot = "0.12"
 thiserror = "1"
 base64 = "0.22"

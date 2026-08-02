@@ -7,6 +7,7 @@ import type {
   DbProjectDetail,
   DbProjectsWorkspace,
   DeleteDbProjectResult,
+  DiscoverMeshDbResourcesResult,
   WorkspaceDbDirectUrls,
 } from "../../types/database";
 import type { BackupOperationResult, MigratePostgresFromUrlInput } from "../../types/backup";
@@ -103,6 +104,34 @@ export async function createDbProjectRequest(input: {
       engine: input.engine,
       canvasX: input.canvasX,
       canvasY: input.canvasY,
+      sudoPassword: input.sudoPassword ?? null,
+    },
+  });
+}
+
+export async function discoverMeshDbResourcesRequest(): Promise<DiscoverMeshDbResourcesResult> {
+  return invoke<DiscoverMeshDbResourcesResult>("discover_mesh_db_resources");
+}
+
+export async function importDbProjectRequest(input: {
+  workspaceProjectId: string;
+  engine: string;
+  resourceName: string;
+  displayName?: string;
+  canvasX: number;
+  canvasY: number;
+  redisDbIndex?: number;
+  sudoPassword?: string;
+}): Promise<DbProjectDetail> {
+  return invoke<DbProjectDetail>("import_db_project", {
+    input: {
+      workspaceProjectId: input.workspaceProjectId,
+      engine: input.engine,
+      resourceName: input.resourceName,
+      displayName: input.displayName ?? null,
+      canvasX: input.canvasX,
+      canvasY: input.canvasY,
+      redisDbIndex: input.redisDbIndex ?? null,
       sudoPassword: input.sudoPassword ?? null,
     },
   });

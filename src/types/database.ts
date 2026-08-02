@@ -102,6 +102,22 @@ export type DbProjectsWorkspace = {
   projects: DbProjectSummary[];
 };
 
+export type MeshDbResourceCandidate = {
+  engine: string;
+  resourceName: string;
+  displayName: string;
+  detail: string | null;
+  alreadyLinked: boolean;
+  localProjectId: string | null;
+};
+
+export type DiscoverMeshDbResourcesResult = {
+  serverHost: string;
+  postgresql: MeshDbResourceCandidate[];
+  redis: MeshDbResourceCandidate[];
+  localProjects: DbProjectSummary[];
+};
+
 export type DeleteDbProjectResult = {
   id: string;
   deleted: boolean;

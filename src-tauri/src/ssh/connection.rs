@@ -6,6 +6,7 @@ use russh::client::{self, Handler, KeyboardInteractiveAuthResponse};
 use russh::{ChannelMsg, Disconnect};
 use russh_keys::key::KeyPair;
 use thiserror::Error;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
@@ -169,14 +170,8 @@ impl SshConnection {
         command: &str,
         on_chunk: Option<Arc<dyn Fn(String, bool) + Send + Sync>>,
     ) -> Result<String, SshError> {
-        // Hold the session mutex only while opening the channel, not during I/O.
-        let mut channel = {
-            let session = self.session.lock().await;
-            session
-                .channel_open_session()
-                .await
-                .map_err(|error| SshError::Transport(error.to_string()))?
-        };
+        // Open with retry — session mutex is held only during open, not during I/O.
+        let mut channel = self.open_channel().await?;
 
         channel
             .exec(true, command.as_bytes())
@@ -243,19 +238,242 @@ impl SshConnection {
             .await;
     }
 
-    pub async fn open_channel(&self) -> Result<russh::Channel<russh::client::Msg>, SshError> {
-        log::debug!("channel_open_session: waiting for session mutex");
-        let channel = {
-            let session = self.session.lock().await;
-            log::debug!("channel_open_session: acquired session mutex");
-            session
-                .channel_open_session()
+    /// Stream bytes to a remote file via SSH channel stdin (no base64 / exec ARG_MAX).
+    pub async fn write_remote_file_bytes(
+        &self,
+        remote_path: &str,
+        bytes: &[u8],
+        transfer_timeout: Duration,
+        mut on_progress: Option<&mut (dyn FnMut(u64, u64) + Send)>,
+    ) -> Result<(), SshError> {
+        let remote_partial = format!("{remote_path}.partial");
+        let cmd = format!(
+            "sh -lc 'rm -f {partial} && cat > {partial} && mv {partial} {final}'",
+            partial = shell_quote_single(&remote_partial),
+            final = shell_quote_single(remote_path),
+        );
+
+        timeout(transfer_timeout, async {
+            let channel = self.open_channel().await?;
+            channel
+                .exec(true, cmd.as_bytes())
                 .await
-                .map_err(|error| SshError::Transport(error.to_string()))?
-        };
-        log::info!("channel_open_session: success");
-        Ok(channel)
+                .map_err(|error| SshError::Transport(error.to_string()))?;
+
+            let mut stream = channel.into_stream();
+            let total = bytes.len() as u64;
+            let mut sent = 0u64;
+            const CHUNK: usize = 64 * 1024;
+
+            if let Some(callback) = on_progress.as_mut() {
+                callback(0, total);
+            }
+
+            for chunk in bytes.chunks(CHUNK) {
+                stream
+                    .write_all(chunk)
+                    .await
+                    .map_err(|error| SshError::Transport(format!("upload write failed: {error}")))?;
+                sent += chunk.len() as u64;
+                if let Some(callback) = on_progress.as_mut() {
+                    callback(sent, total);
+                }
+            }
+
+            stream
+                .shutdown()
+                .await
+                .map_err(|error| SshError::Transport(format!("upload finish failed: {error}")))?;
+
+            // Drain remote stdout/stderr so the channel closes cleanly.
+            let mut sink = Vec::new();
+            let _ = stream.read_to_end(&mut sink).await;
+            Ok(())
+        })
+        .await
+        .map_err(|_| {
+            SshError::Command(format!(
+                "upload timed out after {}s",
+                transfer_timeout.as_secs()
+            ))
+        })?
     }
+
+    /// Stream a remote file to memory via SSH channel stdout.
+    pub async fn read_remote_file_bytes(
+        &self,
+        remote_path: &str,
+        expected_size: Option<u64>,
+        transfer_timeout: Duration,
+        on_progress: Option<&mut (dyn FnMut(u64, u64) + Send)>,
+    ) -> Result<Vec<u8>, SshError> {
+        let mut output = if let Some(size) = expected_size {
+            Vec::with_capacity(size.min(64 * 1024 * 1024) as usize)
+        } else {
+            Vec::new()
+        };
+        self.stream_remote_file_to(
+            remote_path,
+            expected_size,
+            transfer_timeout,
+            on_progress,
+            &mut |chunk| {
+                output.extend_from_slice(chunk);
+                Ok(())
+            },
+        )
+        .await?;
+        Ok(output)
+    }
+
+    /// Stream a remote file directly to a local path (avoids holding the whole file in RAM).
+    pub async fn download_remote_file_to_path(
+        &self,
+        remote_path: &str,
+        local_path: &std::path::Path,
+        expected_size: Option<u64>,
+        transfer_timeout: Duration,
+        on_progress: Option<&mut (dyn FnMut(u64, u64) + Send)>,
+    ) -> Result<u64, SshError> {
+        use std::io::Write;
+
+        if let Some(parent) = local_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                SshError::Command(format!("create local directory failed: {error}"))
+            })?;
+        }
+
+        let partial = local_path.with_extension("mesh-partial");
+        if partial.exists() {
+            let _ = std::fs::remove_file(&partial);
+        }
+
+        let mut file = std::fs::File::create(&partial)
+            .map_err(|error| SshError::Command(format!("create local file failed: {error}")))?;
+        let mut written = 0u64;
+
+        let result = self
+            .stream_remote_file_to(
+                remote_path,
+                expected_size,
+                transfer_timeout,
+                on_progress,
+                &mut |chunk| {
+                    file.write_all(chunk).map_err(|error| {
+                        SshError::Command(format!("write local file failed: {error}"))
+                    })?;
+                    written += chunk.len() as u64;
+                    Ok(())
+                },
+            )
+            .await;
+
+        drop(file);
+
+        match result {
+            Ok(()) => {
+                if local_path.exists() {
+                    let _ = std::fs::remove_file(local_path);
+                }
+                std::fs::rename(&partial, local_path).map_err(|error| {
+                    SshError::Command(format!("finalize local file failed: {error}"))
+                })?;
+                Ok(written)
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&partial);
+                Err(error)
+            }
+        }
+    }
+
+    async fn stream_remote_file_to(
+        &self,
+        remote_path: &str,
+        expected_size: Option<u64>,
+        transfer_timeout: Duration,
+        mut on_progress: Option<&mut (dyn FnMut(u64, u64) + Send)>,
+        on_chunk: &mut (dyn FnMut(&[u8]) -> Result<(), SshError> + Send),
+    ) -> Result<(), SshError> {
+        let cmd = format!("sh -lc 'cat {}'", shell_quote_single(remote_path));
+
+        timeout(transfer_timeout, async {
+            let channel = self.open_channel().await?;
+            channel
+                .exec(true, cmd.as_bytes())
+                .await
+                .map_err(|error| SshError::Transport(error.to_string()))?;
+
+            let mut stream = channel.into_stream();
+            let mut buf = vec![0u8; 64 * 1024];
+            let total = expected_size.unwrap_or(0);
+            let mut received = 0u64;
+
+            if let Some(callback) = on_progress.as_mut() {
+                callback(0, total);
+            }
+
+            loop {
+                let n = stream
+                    .read(&mut buf)
+                    .await
+                    .map_err(|error| SshError::Transport(format!("download read failed: {error}")))?;
+                if n == 0 {
+                    break;
+                }
+                on_chunk(&buf[..n])?;
+                received += n as u64;
+                if let Some(callback) = on_progress.as_mut() {
+                    callback(received, total.max(received));
+                }
+            }
+
+            Ok(())
+        })
+        .await
+        .map_err(|_| {
+            SshError::Command(format!(
+                "download timed out after {}s",
+                transfer_timeout.as_secs()
+            ))
+        })?
+    }
+
+    pub async fn open_channel(&self) -> Result<russh::Channel<russh::client::Msg>, SshError> {
+        const MAX_ATTEMPTS: u32 = 4;
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            log::debug!("channel_open_session: attempt {attempt}/{MAX_ATTEMPTS}");
+            let open_result = {
+                let session = self.session.lock().await;
+                session.channel_open_session().await
+            };
+
+            match open_result {
+                Ok(channel) => {
+                    log::info!("channel_open_session: success on attempt {attempt}");
+                    return Ok(channel);
+                }
+                Err(error) => {
+                    let transport = SshError::Transport(error.to_string());
+                    if attempt < MAX_ATTEMPTS && transport.is_ephemeral_channel_open_failure() {
+                        let backoff_ms = 150u64 * u64::from(attempt);
+                        log::warn!(
+                            "channel_open_session: transient failure attempt {attempt}: {transport} — retry in {backoff_ms}ms"
+                        );
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        continue;
+                    }
+                    return Err(transport);
+                }
+            }
+        }
+    }
+}
+
+fn shell_quote_single(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 fn load_key(path: &std::path::Path, passphrase: Option<&str>) -> Result<KeyPair, SshError> {
